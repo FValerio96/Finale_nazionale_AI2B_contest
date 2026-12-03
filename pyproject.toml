@@ -15,9 +15,11 @@ dependencies = [
     "networkx>=3.7",
     "numpy>=2.5.5",
     "opencv-python>=5.1.0.95",
+    "openpyxl>=3.1.5",
     "osmium>=4.3.2",
     "pandas>=3.1.2",
     "pyogrio>=0.13.0",
+    "rasterio>=1.5.2",
     "scikit-learn>=1.9.1",
     "scipy>=1.18.1",
     "shapely>=2.2.0",
@@ -38,9 +40,10 @@ url = "https://download.pytorch.org/whl/cu128"
 explicit = true
 
 [tool.uv.sources]
-torch = { index = "pytorch" }
-torchvision = { index = "pytorch" }
-torchaudio = { index = "pytorch" }
+# Su macOS l'indice CUDA non ha pacchetti: torch arriva da PyPI.
+torch = [{ index = "pytorch", marker = "sys_platform != 'darwin'" }]
+torchvision = [{ index = "pytorch", marker = "sys_platform != 'darwin'" }]
+torchaudio = [{ index = "pytorch", marker = "sys_platform != 'darwin'" }]
 
 [build-system]
 requires = ["uv_build>=0.13.7,<0.14.0"]
