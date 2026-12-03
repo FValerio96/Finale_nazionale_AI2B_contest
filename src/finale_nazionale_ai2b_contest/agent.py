@@ -10,8 +10,14 @@ from uuid import uuid4
 from .domino import DominoModel, Scenario
 from .evidence import build_evidence
 from .local_llm import CONNECTIVES, DEFAULT_MODEL, MODEL_REVISION, generate_text, required_facts
+from .ranking import top_k_structures
 
 ASSET_ID = re.compile(r"\b(?:node|way|relation)/\d+\b", re.IGNORECASE)
+HIGHEST_PRIORITY = re.compile(
+    r"\bstruttura\s+(?:pi[uù]\s+a\s+rischio|con\s+(?:la\s+)?priorit[àa]\s+pi[uù]\s+alta)"
+    r"(?:\s+e\s+perch[eéè])?[\s?!.]*$",
+    re.IGNORECASE,
+)
 HEALTHCARE = {"hospital", "nursing_home"}
 AUDIT_LOCK = Lock()
 
@@ -105,6 +111,66 @@ def retrieve_facts(scenario: dict, rows: list[dict], budget: dict | None, eviden
             facts.append({
                 "fact_id": f"F{len(facts) + 1:02d}", "text": text, "evidence_ids": ids, "essential": essential,
             })
+
+    if HIGHEST_PRIORITY.search(question):
+        ranking = top_k_structures(rows, 1)
+        if not ranking["items"]:
+            add("Nello scenario attivo non ci sono strutture con una priorità calcolabile.", run_ref, essential=True)
+            return facts
+
+        first = ranking["items"][0]
+        structure_id = first["structure_id"]
+        row = next(item for item in rows if item["structure_id"] == structure_id)
+        name = row.get("name") or structure_id
+        references_for_structure = (run_ref, f"osm:{structure_id}", f"hypothesis:network:{structure_id}")
+        ties = ranking["tied_outside_k"]
+        if ties:
+            others = ", ".join(item.get("name") or item["structure_id"] for item in rows if item["structure_id"] in ties)
+            leader = f"{name} è in testa a pari merito con {others}"
+        else:
+            leader = f"{name} è prima nella classifica dello scenario attivo"
+        tie_refs = [ref for key in ties for ref in (f"osm:{key}", f"hypothesis:network:{key}")]
+        add(f"{leader} con {number(row['priority'])} punti di priorità.",
+            *references_for_structure, *tie_refs, essential=True)
+
+        direct_states = {
+            "flooded_area": "intersezione con l’area allagata osservata",
+            "flood_trace": "traccia di piena nel prodotto Copernicus",
+            "not_detected": "intersezione con l’allagamento non rilevata nell’area valutabile",
+            "simulated_intersection": "intersezione con il perimetro simulato",
+            "outside_simulated_area": "fuori dal perimetro simulato",
+        }
+        direct, direct_refs, graph, graph_refs = [], [], [], []
+        leaders = [row, *(item for item in rows if item["structure_id"] in ties)]
+        for item in leaders:
+            label = item.get("name") or item["structure_id"]
+            exposure = item.get("direct_exposure", {})
+            state = direct_states.get(exposure.get("state"), "esposizione diretta da verificare")
+            direct.append(f"{label} ({state})")
+            direct_refs.extend(f"ems-feature:{key}" for key in exposure.get("flood_feature_ids", []) + exposure.get("trace_feature_ids", []))
+            direct_refs.extend(f"ems-coverage:{key}" for key in exposure.get("coverage_source_ids", []))
+            links = []
+            for edge in item.get("candidates", []):
+                cabin = edge["cabin_id"]
+                if edge.get("assumed_unavailable"):
+                    status = "ipotizzata indisponibile"
+                elif edge.get("upstream_state") == "isolated":
+                    status = "ipotizzata isolata a monte"
+                else:
+                    continue
+                links.append(f"{edge.get('name') or cabin} ({status})")
+                graph_refs.extend((f"edge:{cabin}:{item['structure_id']}", f"osm:{cabin}"))
+            if links:
+                impact = "da verificare" if item["E_ind"] is None else number(item["E_ind"])
+                graph.append(f"Per {label} il contributo indiretto è {impact}. Cabine candidate coinvolte: {', '.join(links)}.")
+        add(f"Esposizione diretta: {', '.join(direct)}. "
+            f"La formula usa il peso di criticità {number(row['criticality'])} e il maggiore tra esposizione diretta e indiretta.",
+            *references_for_structure, *tie_refs, *direct_refs, essential=True)
+
+        if graph:
+            add("Dal grafo delle dipendenze stimate. " + " ".join(graph),
+                *references_for_structure, *tie_refs, *graph_refs, essential=True)
+        return facts
 
     assets = [f"osm:{asset_id}" for asset_id in scenario["unavailable"]]
     source_ids = [
@@ -304,6 +370,8 @@ def resolve_municipality(question: str, model: DominoModel, fallback: str | None
 
 def local_route(question: str) -> str | None:
     text = question.casefold()
+    if HIGHEST_PRIORITY.search(text):
+        return "structures_at_risk"
     if re.search(r"simul|what.if|indisponibil|spegni", text):
         return "simulate_outage"
     if re.search(r"spiega|catena|dipendenz|perché", text):

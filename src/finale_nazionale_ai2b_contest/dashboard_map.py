@@ -13,23 +13,29 @@ from .scenarios import ScenarioRun
 
 TYPES = {"substation": "Cabina", "hospital": "Ospedale", "nursing_home": "RSA", "school": "Scuola"}
 SYMBOLS = {"substation": "ϟ", "hospital": "+", "nursing_home": "+", "school": "■"}
-EDGE_COLORS = ("#ff926f", "#e9c46a", "#b8a6ff", "#54dfd1", "#ff9fc6", "#8dd0ff")
+GRID_COLOR = "#8a4c10"
+RESCUE_SITE_ID = "rescue:via-del-pero"
+RESCUE_SITE_NAME = "Via del Pero · Lugo"
+RESCUE_SITE_LATLON = (44 + 25 / 60 + 35.81 / 3600, 11 + 55 / 60 + 15.09 / 3600)
+RESCUE_SOURCE = "https://allertameteo.regione.emilia-romagna.it/c/document_library/get_file?groupId=50169&uuid=181d191f-ec8c-872d-ba1a-3cf32804995c"
 MAP_STYLE = """
 <style>
-.leaflet-container {background:#132431;color:#dbebef;}
-.leaflet-tile-pane {filter:brightness(.62) saturate(.72);}
+.leaflet-container {background:#eaece3;color:#163a3e;border-radius:12px;}
+.leaflet-tile-pane {filter:sepia(.22) saturate(.62) contrast(.91) brightness(1.05);}
 .leaflet-div-icon.domino-icon {background:transparent;border:0;}
 .domino-icon__node {box-sizing:border-box;width:24px;height:24px;display:grid;place-items:center;
-  border:2px solid #14242e;border-radius:100%;font:bold 14px/1 system-ui;
-  color:#071823;box-shadow:0 2px 6px #0008;}
+  border:2px solid #fffefa;border-radius:100%;font:bold 14px/1 system-ui;
+  color:#fffefa;box-shadow:0 2px 6px #163a3e45;}
 .domino-icon__node--cabin {border-radius:8px;font-size:19px;}
-.domino-icon__node--observed {border-color:#79c9ff;}
-.domino-icon__node--simulated {border-color:#b8a6ff;}
-.domino-icon__node--selected {outline:3px solid #69f1bc;outline-offset:2px;}
+.domino-icon__node--observed {outline:2px solid #337f92;}
+.domino-icon__node--simulated {outline:2px dashed #665391;}
+.domino-icon__node--selected {outline:3px solid #376746;outline-offset:2px;}
+.domino-icon__node--rescue {width:32px;height:32px;border-radius:9px;background:#a33f31;}
 .domino-icon__label {position:absolute;top:31px;left:50%;transform:translateX(-50%);white-space:nowrap;
-  font:700 12px/1.2 system-ui;color:#eff8f8;text-shadow:0 1px 5px #02090f,0 1px 5px #02090f;}
-.leaflet-control-layers {background:#18303e!important;color:#eff8f8!important;}
-.leaflet-control-scale-line {color:#daeaf0;background:#18303e;border-color:#7896a3;}
+  padding:2px 5px;border-radius:4px;background:#fffefa;font:650 11px/1.2 system-ui;color:#163a3e;
+  box-shadow:0 1px 5px #163a3e24;}
+.leaflet-control-layers {background:#fffefa!important;color:#163a3e!important;}
+.leaflet-control-scale-line {color:#163a3e;background:#fffefa;border-color:#687c73;}
 </style>
 """
 
@@ -135,7 +141,8 @@ def map_marker(layer, coords, identifier: str, label: str, category: str, color:
     ).add_to(layer)
 
 
-def regional_map(model: DominoModel, run: ScenarioRun, budget: dict, scope_ids: set[str], focused_id: str | None) -> folium.Map:
+def regional_map(model: DominoModel, run: ScenarioRun, budget: dict, scope_ids: set[str], focused_id: str | None,
+                 *, frame_rescue: bool = False) -> folium.Map:
     view = styled_map(tiles="OpenStreetMap", control_scale=True, prefer_canvas=True)
     replay = (run.inputs["activation"], run.inputs["day"]) if run.inputs.get("replay_id") else None
     layers = map_layers(model.package, model.report["output"]["sha256"], run.snapshot_id, replay)
@@ -143,13 +150,13 @@ def regional_map(model: DominoModel, run: ScenarioRun, budget: dict, scope_ids: 
     if scope_ids:
         boundary["features"] = [feature for feature in boundary["features"] if feature["properties"]["municipality_id"] in scope_ids]
     folium.GeoJson(
-        boundary, name="Comuni ISTAT", style_function=lambda _: {"color": "#7694a8", "weight": 1, "fillOpacity": 0.05},
+        boundary, name="Comuni ISTAT", style_function=lambda _: {"color": "#6b8074", "weight": 1, "fillOpacity": 0.04},
         tooltip=folium.GeoJsonTooltip(fields=["name"], labels=False),
     ).add_to(view)
     for key, name, color, opacity, show in [
-        ("coverage", "Copertura Copernicus", "#849db4", 0.09, False),
-        ("floods", "Allagamento osservato", "#4eaffc", 0.48, True),
-        ("traces", "Tracce di piena", "#82c4f1", 0.25, False),
+        ("coverage", "Copertura Copernicus", "#788a85", 0.09, False),
+        ("floods", "Allagamento osservato", "#337f92", 0.32, True),
+        ("traces", "Tracce di piena", "#598997", 0.18, False),
     ]:
         layer = layers.get(key)
         if layer and layer["features"]:
@@ -159,7 +166,7 @@ def regional_map(model: DominoModel, run: ScenarioRun, budget: dict, scope_ids: 
     if footprint:
         folium.GeoJson(
             footprint, name="Area alluvionale simulata",
-            style_function=lambda _: {"color": "#b8a6ff", "fillColor": "#937af5", "fillOpacity": 0.30,
+            style_function=lambda _: {"color": "#665391", "fillColor": "#8f7cb8", "fillOpacity": 0.22,
                                       "weight": 2.5, "dashArray": "6 6"},
             tooltip="Perimetro ipotetico di alluvione",
         ).add_to(view)
@@ -172,14 +179,13 @@ def regional_map(model: DominoModel, run: ScenarioRun, budget: dict, scope_ids: 
     connections = unavailable_connections(model, run)
     focal_ids = set(connections) | {key for buildings in connections.values() for key in buildings} | direct | simulated
     observed = direct | (set(run.unavailable) if run.mode in ("historical", "replay") else set())
-    lines = folium.FeatureGroup(name="Collegamenti delle cabine indisponibili", show=True).add_to(view)
-    cabin_colors = {key: EDGE_COLORS[i % len(EDGE_COLORS)] for i, key in enumerate(connections)}
+    lines = folium.FeatureGroup(name="Rete elettrica stimata", show=True).add_to(view)
     for i, (cabin_id, buildings) in enumerate(connections.items()):
         start = points[cabin_id]
         for building_id in buildings:
             end = points[building_id]
             connection_arc(lines, (start.y, start.x), (end.y, end.x), asset_label(model, cabin_id),
-                           asset_label(model, building_id), cabin_colors[cabin_id], (i % 5 - 2) * 0.065)
+                           asset_label(model, building_id), GRID_COLOR, (i % 5 - 2) * 0.065)
 
     for row in [*run.rows, *(r for r in getattr(run, "to_verify", ()) if r["structure_id"] == focused_id)]:
         target_id = row["structure_id"]
@@ -193,14 +199,14 @@ def regional_map(model: DominoModel, run: ScenarioRun, budget: dict, scope_ids: 
             end = points[target_id]
             method = "area convenzionale GSE" if str(edge.get("method", "")).startswith("gse") else "prossimità"
             folium.PolyLine(
-                [(start.y, start.x), (end.y, end.x)], color="#96b3c8",
+                [(start.y, start.x), (end.y, end.x)], color=GRID_COLOR,
                 weight=2.3, opacity=0.8, dash_array="5 8", tooltip=f"Collegamento elettrico stimato ({method})",
             ).add_to(lines)
             focal_ids.add(origin_id)
             path = edge.get("upstream_path") or []
             if len(path) > 1 and all(key in points for key in path):
                 folium.PolyLine(
-                    [(points[key].y, points[key].x) for key in path], color="#f4a259", weight=3, opacity=0.9,
+                    [(points[key].y, points[key].x) for key in path], color=GRID_COLOR, weight=3, opacity=0.9,
                     tooltip=f"Possibile dipendenza a monte (rete AT ricostruita da OSM) · {edge.get('upstream_state')}",
                 ).add_to(lines)
                 focal_ids.update(path)
@@ -208,7 +214,7 @@ def regional_map(model: DominoModel, run: ScenarioRun, budget: dict, scope_ids: 
             area = gse_area_layer(model.package, model.report["output"]["sha256"], row["cod_ac"])
             if area:
                 folium.GeoJson(area, name=f"Area convenzionale GSE {row['cod_ac']}",
-                               style_function=lambda _: {"color": "#69f1bc", "fillOpacity": 0.04, "weight": 2, "dashArray": "4 4"},
+                    style_function=lambda _: {"color": "#55796b", "fillOpacity": 0.04, "weight": 2, "dashArray": "4 4"},
                                tooltip=f"Area convenzionale GSE · {row['cod_ac']} · Fonte: GSE").add_to(view)
 
     markers = folium.FeatureGroup(name="Elementi nello scenario").add_to(view)
@@ -217,19 +223,37 @@ def regional_map(model: DominoModel, run: ScenarioRun, budget: dict, scope_ids: 
     for asset_id in sorted(focal_ids):
         point = points[asset_id]
         category = model.records[asset_id]["category"]
-        color = cabin_colors.get(asset_id, "#ff8b72" if asset_id in affected else "#79c9ff" if asset_id in direct else "#cbbdff" if asset_id in simulated else "#afc3cf")
+        color = GRID_COLOR if category == "substation" else "#163a3e" if asset_id in affected | direct | simulated else "#526861"
         map_marker(markers, (point.y, point.x), asset_id, asset_name(model, asset_id), category, color,
                    selected=asset_id in interventions, observed=asset_id in observed,
                    simulated=asset_id in simulated or bool(footprint and asset_id in run.unavailable),
-                   show_label=asset_id in connections and len(connections) <= 8)
+                   show_label=asset_id == focused_id or (asset_id in connections and len(connections) <= 8))
+
+    rescue = folium.FeatureGroup(name="Aree soccorsi", show=True).add_to(view)
+    rescue_icon = '<span class="domino-icon__node domino-icon__node--rescue"><i class="fa fa-truck" aria-hidden="true"></i></span>'
+    if frame_rescue:
+        rescue_icon += '<span class="domino-icon__label">Area soccorsi · Lugo</span>'
+    folium.Marker(
+        RESCUE_SITE_LATLON,
+        tooltip=f"Area soccorsi · {RESCUE_SITE_NAME} · {RESCUE_SITE_ID}",
+        title="Area di ammassamento presso Via del Pero, Lugo",
+        icon=folium.DivIcon(
+            icon_size=(32, 32), icon_anchor=(16, 16), class_name="domino-icon leaflet-div-icon",
+            html=rescue_icon,
+        ),
+    ).add_to(rescue)
 
     choosing_new_commune = run.mode == "what_if" and scope_ids != {run.inputs.get("municipality_id")}
-    if not choosing_new_commune and (footprint or (focal_ids and (connections or run.mode == "historical"))):
+    filtered_replay = run.mode in ("historical", "replay") and 0 < len(scope_ids) < len(model.municipalities)
+    if not filtered_replay and not choosing_new_commune and (footprint or (focal_ids and (connections or run.mode in ("historical", "replay")))):
         bounds_parts = []
         if footprint:
             bounds_parts.append(shape(footprint).bounds)
         if focal_ids:
             bounds_parts.append(points.loc[list(focal_ids)].total_bounds)
+        if frame_rescue:
+            lat, lon = RESCUE_SITE_LATLON
+            bounds_parts.append((lon, lat, lon, lat))
         west, south, east, north = (min(parts) if i < 2 else max(parts) for i, parts in enumerate(zip(*bounds_parts, strict=True)))
         padding = max((east - west) * 0.15, (north - south) * 0.15, 0.012)
         bounds = [(south - padding, west - padding), (north + padding, east + padding)]

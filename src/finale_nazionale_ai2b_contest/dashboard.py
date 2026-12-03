@@ -6,12 +6,15 @@ from pathlib import Path
 
 import pandas as pd
 import streamlit as st
-from shapely.geometry import Point
+from shapely.geometry import Point, shape
 from streamlit_folium import st_folium
 
 from .agent import analyze, build_evidence, write_audit
 from .budget import InterventionParameters, optimize_budget
-from .dashboard_map import asset_label, asset_name, flood_center_marker, regional_map, unavailable_connections
+from .dashboard_map import (
+    RESCUE_SITE_ID, RESCUE_SITE_NAME, RESCUE_SITE_LATLON, RESCUE_SOURCE,
+    asset_label, asset_name, flood_center_marker, regional_map, unavailable_connections,
+)
 from .domino import FORMULA, DominoModel
 from .exposure import replay_days
 from .prepare import REGION_SLUG
@@ -23,6 +26,10 @@ DATA = Path("data")
 PROCESSED = DATA / "processed" / REGION_SLUG
 AUDIT = PROCESSED / "audit.jsonl"
 MODES = {"Storico": "historical", "What-if": "what_if"}
+CONSELICE_DEMO = "conselice-20"
+CONSELICE_WHAT_IF = "conselice-what-if"
+CONSELICE_HOSPITAL = "way/101521116"
+CONSELICE_CABIN = "way/363693691"
 PROVINCES = dict(zip(["033", "034", "035", "036", "037", "038", "039", "040", "099"], [
     "Piacenza", "Parma", "Reggio Emilia", "Modena", "Bologna", "Ferrara", "Ravenna", "Forlì-Cesena", "Rimini",
 ], strict=True))
@@ -107,7 +114,12 @@ def model_options(model: DominoModel) -> DominoModel:
 
 def scenario_controls(model: DominoModel, mode: str):
     communes = model.municipalities
-    one, two = st.columns(2)
+    if mode == "historical":
+        view, event, acquisition = st.columns([1, 1, 1.35])
+        filters = st.expander("Filtri geografici e tracce di piena")
+        one, two, traces = filters.columns([1, 1, 1])
+    else:
+        one, two = st.columns(2)
     province_label = "Provincia in mappa" if mode == "historical" else "Provincia dello scenario"
     province = one.selectbox(province_label, [None, *PROVINCES], format_func=lambda key: PROVINCES.get(key, "Tutta l’Emilia-Romagna"), key=f"province:{mode}")
     area = communes.loc[communes["province_id"].eq(province)] if province else communes
@@ -121,24 +133,23 @@ def scenario_controls(model: DominoModel, mode: str):
         if not model.products:
             st.info("Replay disponibile dopo l’acquisizione dei prodotti Copernicus.")
             return None, scope_ids, False
-        kind = st.segmented_control("Storico", ["Replay cumulativo", "Singolo prodotto"], default="Replay cumulativo", key="history-kind")
-        include = st.toggle("Includi tracce di allagamento", value=False, key="include-trace",
-                            help="Spento per impostazione predefinita: le tracce restano sempre etichettate a parte.")
+        kind = view.selectbox("Vista storica", ["Replay cumulativo", "Singolo prodotto"], key="history-kind")
+        include = traces.toggle("Includi tracce di allagamento", value=False, key="include-trace",
+                                help="Le tracce restano etichettate a parte.")
         if kind == "Singolo prodotto":
             products = sorted(model.products, key=lambda key: product_label(model, key))
             default = products.index(HISTORICAL_DEMO) if HISTORICAL_DEMO in products else 0
-            selected = st.selectbox("Evento e acquisizione Copernicus", products, index=default, format_func=lambda key: product_label(model, key))
+            selected = event.selectbox("Evento e acquisizione Copernicus", products, index=default, format_func=lambda key: product_label(model, key))
             request = ("product", selected, include)
             build = lambda: historical_run(model, selected, include_flood_trace=include)  # noqa: E731
         else:
             activations = sorted({key.split("-")[0] for key in model.products}, reverse=True)
-            activation = st.selectbox("Attivazione Copernicus", activations, key="replay-activation")
+            activation = event.selectbox("Attivazione Copernicus", activations, key="replay-activation")
             days = replay_days(model.exposure_doc, activation)
-            day = st.select_slider("Giorno del replay cumulativo", days, value=days[-2] if len(days) > 1 else days[-1],
-                                   key=f"replay-day:{activation}", format_func=lambda d: f"{d[8:10]}/{d[5:7]}/{d[:4]}")
+            day = acquisition.selectbox("Giorno del replay cumulativo", days, index=max(0, len(days) - 2),
+                                        key=f"replay-day:{activation}", format_func=lambda d: f"{d[8:10]}/{d[5:7]}/{d[:4]}")
             request = ("replay", activation, day, include)
             build = lambda: replay_run(model, activation, day, include_flood_trace=include)  # noqa: E731
-        st.caption("L’area allagata è osservata. Il fuori servizio delle cabine e il beneficio degli interventi sono simulati.")
         applied = st.session_state.get(f"{mode_key}:request") != request
         if applied:
             st.session_state[mode_key] = build()
@@ -151,7 +162,8 @@ def scenario_controls(model: DominoModel, mode: str):
     geometry = area.loc[area["municipality_id"].eq(commune)].geometry.iloc[0]
     center = flood_center(commune, geometry)
     st.subheader("Alluvione ipotetica")
-    radius = st.slider("Raggio dell’area alluvionale", 0.25, 20.0, 2.5, step=0.25, format="%.2f km")
+    default_radius = 1.5 if st.query_params.get("demo") == CONSELICE_WHAT_IF else 2.5
+    radius = st.slider("Raggio dell’area alluvionale", 0.25, 20.0, default_radius, step=0.25, format="%.2f km")
     st.write("Clicca sulla mappa per spostare il centro e aggiornare subito l’area simulata.")
     if warning := st.session_state.get("flood-center-warning"):
         st.warning(warning)
@@ -348,25 +360,24 @@ def show_lists(model, run) -> None:
         st.caption(f"{ranking['ranked_total']} strutture con priorità nota; {len(ranking['to_verify'])} da verificare, escluse dal top-K.")
 
 
-def show_structure_card(model, run, budget, focus_id) -> None:
-    rows = {row["structure_id"]: row for row in [*run.rows, *run.to_verify]}
-    if not rows:
-        return
+def show_structure_card(model, run, rows, selection_key) -> None:
     st.subheader("Scheda della struttura")
-    ids = list(rows)
-    target = st.selectbox("Struttura", ids, index=ids.index(focus_id) if focus_id in ids else 0, format_func=lambda key: asset_label(model, key), key=f"structure:{run.scenario_id}:{focus_id}")
+    if not rows:
+        st.caption("Nessuna struttura da esaminare nello scenario.")
+        return
+    target = st.selectbox("Struttura", list(rows), format_func=lambda key: asset_label(model, key), key=selection_key)
     row = rows[target]
     scenario = run_scenario(model, run)
-    observed, link, outage = st.columns(3)
-    with observed:
-        st.markdown("**Allagamento osservato**")
+    st.metric("Punti di priorità", points(row["priority"]))
+    with st.container():
+        st.markdown("**Esposizione diretta**")
         direct = row["direct_exposure"]
         st.write(EXPOSURE.get(direct["state"], direct["state"]))
         features = model.exposure_doc.get("features", {})
         for feature_id in [*direct["flood_feature_ids"], *direct.get("trace_feature_ids", [])][:4]:
             info = features.get(feature_id, {})
             st.caption(f"EMS · {feature_id} · {info.get('class', '')} · {str(info.get('acquisition_at', ''))[:10]}")
-    with link:
+    with st.expander("Collegamento elettrico stimato", expanded=True):
         st.markdown("**Collegamento elettrico stimato**")
         if not row["candidates"]:
             st.write("Nessuna candidata nei dati disponibili")
@@ -378,7 +389,7 @@ def show_structure_card(model, run, budget, focus_id) -> None:
                        f"{EXPOSURE.get(edge['direct_exposure']['state'])} · {UPSTREAM.get(edge['upstream_state'], edge['upstream_state'])}")
         if row.get("cod_ac"):
             st.caption(f"Area GSE {row['cod_ac']} · Fonte: GSE")
-    with outage:
+    with st.container():
         st.markdown("**Fuori servizio simulato**")
         involved = [edge for edge in row["candidates"] if edge["assumed_unavailable"]]
         st.write(", ".join(asset_name(model, edge["cabin_id"]) for edge in involved) or "Nessuna cabina ipotizzata indisponibile")
@@ -386,9 +397,10 @@ def show_structure_card(model, run, budget, focus_id) -> None:
         if isolated:
             st.caption("Possibile dipendenza a monte: " + ", ".join(asset_name(model, edge["cabin_id"]) for edge in isolated))
 
-    st.markdown(f"**Priorità** · {points(row['priority'])} (intervallo {points(row['priority_lower'])} – {points(row['priority_upper'])})")
-    st.caption(f"{FORMULA}. Peso {row['criticality']:g} · E_dir {row['E_dir']} · E_ind {row['E_ind']} "
-               f"(min {row['E_ind_all']}, max {row['E_ind_any']}) · politica {row['policy']} · livello {row['max_depth']}")
+    with st.expander("Calcolo della priorità"):
+        st.write(f"Intervallo {points(row['priority_lower'])} – {points(row['priority_upper'])}")
+        st.caption(f"{FORMULA}. Peso {row['criticality']:g} · E_dir {row['E_dir']} · E_ind {row['E_ind']} "
+                   f"(min {row['E_ind_all']}, max {row['E_ind_any']}) · politica {row['policy']} · livello {row['max_depth']}")
     if row["data_issues"]:
         st.caption("Problemi dei dati · " + ", ".join(row["data_issues"]))
     if row.get("aliases"):
@@ -520,11 +532,16 @@ def model_tab(model) -> None:
 
 
 def scenario_tab(model, mode) -> None:
-    model = model_options(model)
-    run, scope_ids, submitted = scenario_controls(model, mode)
+    controls_slot = st.container()
+    workspace = st.container()
+    with st.container():
+        model = model_options(model)
+    with controls_slot:
+        run, scope_ids, submitted = scenario_controls(model, mode)
     if run is None:
         return
-    map_slot = st.container()
+    workspace.subheader("Mappa dello scenario")
+    map_slot, detail_slot = workspace.columns([3, 1], gap="medium")
     figures = st.columns(4)
     figures[0].metric("Cabine ipotizzate indisponibili", len(run.unavailable))
     figures[1].metric("Possibile esposizione indiretta", sum(bool(row["flags"]["indirect_possible"]) for row in run.rows))
@@ -535,31 +552,69 @@ def scenario_tab(model, mode) -> None:
     st.divider()
     budget, parameters = budget_panel(model, run)
     budget_signature = json.dumps([budget["budget_eur"], budget["max_interventions"], parameters], sort_keys=True)
-    focus_key = f"map-focus:{run.scenario_id}"
-    focused = st.session_state.get(focus_key)
+    rows = {row["structure_id"]: row for row in [*run.rows, *run.to_verify]}
+    selection_key = f"structure:{run.scenario_id}"
+    rescue_key = f"rescue-selection:{run.scenario_id}"
+    demo = st.query_params.get("demo")
+    frame_rescue = demo == CONSELICE_WHAT_IF and mode == "what_if" and scope_ids == {"039008"}
+    if rows and st.session_state.get(selection_key) not in rows:
+        if (demo == CONSELICE_DEMO and mode == "historical" or frame_rescue) and CONSELICE_HOSPITAL in rows:
+            st.session_state[selection_key] = CONSELICE_HOSPITAL
+        else:
+            st.session_state[selection_key] = next(
+                (key for key, row in rows.items() if row["municipality_id"] in scope_ids), next(iter(rows)),
+            )
+    focused = st.session_state.get(selection_key)
     with map_slot:
-        picture = regional_map(model, run, budget, scope_ids, focused)
+        picture = regional_map(model, run, budget, scope_ids, focused, frame_rescue=frame_rescue)
         map_key = f"map:{run.scenario_id}"
         if mode == "what_if":
             commune = next(iter(scope_ids))
             map_key = f"{map_key}:{commune}"
             selection = st_folium(
-                picture, height=450, use_container_width=True, key=map_key,
-                returned_objects=["last_clicked", "last_object_clicked_tooltip"],
+                picture, height=590, use_container_width=True, key=map_key,
+                returned_objects=["last_clicked", "last_object_clicked_tooltip", "last_object_clicked_count"],
                 feature_group_to_add=flood_center_marker(tuple(run.inputs["center_lon_lat"])),
                 on_change=lambda: select_flood_center(map_key, model),
             )
             st.caption("Segnaposto arancione · centro dell’alluvione simulata.")
         else:
-            selection = st_folium(picture, height=450, use_container_width=True, key=map_key, returned_objects=["last_object_clicked_tooltip"])
+            selection = st_folium(
+                picture, height=590, use_container_width=True, key=map_key,
+                returned_objects=["last_object_clicked_tooltip", "last_object_clicked_count"],
+            )
         tooltip = selection.get("last_object_clicked_tooltip") or ""
-        clicked = tooltip.rsplit(" · ", 1)[-1]
-        if clicked in model.records:
-            st.session_state[focus_key] = clicked
-            focused = clicked
-        border = "Bordo azzurro · area allagata osservata." if mode == "historical" else "Bordo viola · intersezione con l’area simulata."
-        st.caption(f"Gli archi tratteggiati sono collegamenti elettrici stimati. Linea arancione · percorso AT verso monte. {border} Anello verde · intervento finanziato.")
+        clicked = tooltip.rsplit(" · ", 1)[-1].strip()
+        click_key = f"last-selection:{map_key}"
+        click_event = (clicked, selection.get("last_object_clicked_count"))
+        if (clicked in rows or clicked == RESCUE_SITE_ID) and st.session_state.get(click_key) != click_event:
+            st.session_state[click_key] = click_event
+            st.session_state[rescue_key] = clicked == RESCUE_SITE_ID
+            if clicked in rows and focused != clicked:
+                st.session_state[selection_key] = clicked
+                st.rerun()
+        water = "Azzurro · allagamento osservato." if mode == "historical" else "Viola tratteggiato · perimetro simulato."
+        st.caption(f"{water} Ambra tratteggiata · rete stimata. Camion rosso mattone · area soccorsi censita. Anello verde · intervento finanziato.")
+        if mode == "historical":
+            st.caption("Provincia e comune regolano la vista della mappa. I conteggi e il budget si riferiscono al replay attivo.")
         show_cabin_connections(model, run)
+    with detail_slot:
+        if st.session_state.get(rescue_key):
+            st.subheader(RESCUE_SITE_NAME)
+            st.write("Area di ammassamento censita nel piano di protezione civile.")
+            if footprint := run.inputs.get("footprint_geojson"):
+                site = Point(*reversed(RESCUE_SITE_LATLON))
+                if shape(footprint).covers(site):
+                    st.warning("Il punto censito ricade nel perimetro alluvionale simulato.")
+                else:
+                    st.write("Il punto censito è fuori dal perimetro alluvionale simulato.")
+            st.caption("Accessibilità da verificare per lo scenario.")
+            st.link_button("Fonte · Allegato 2.7.B", RESCUE_SOURCE)
+            if st.button("Torna alla struttura", key=f"clear:{rescue_key}"):
+                st.session_state[rescue_key] = False
+                st.rerun()
+        else:
+            show_structure_card(model, run, rows, selection_key)
 
     evidence = build_evidence(model, run.as_dict(), list(run.rows), budget)
     if submitted or st.session_state.get(f"logged-run:{mode}") != run.scenario_id:
@@ -572,7 +627,6 @@ def scenario_tab(model, mode) -> None:
     with analysis_slot:
         show_analysis(model, run, budget, evidence, budget_signature)
     show_lists(model, run)
-    show_structure_card(model, run, budget, focused)
     st.session_state["active-run"] = (model.policy, model.max_depth, run)
     with st.expander("Qualità dei dati regionali"):
         report = model.report
@@ -590,7 +644,12 @@ def scenario_tab(model, mode) -> None:
 
 def main() -> None:
     st.set_page_config(page_title="DOMINO AI · Emilia-Romagna", layout="wide")
-    st.markdown("<style>.block-container{max-width:1120px;padding-top:2rem;padding-bottom:3rem}</style>", unsafe_allow_html=True)
+    st.markdown(
+        "<style>.block-container{max-width:1440px;padding-top:1.1rem;padding-bottom:3rem}"
+        "[data-testid='stHeading'] h1{font-size:2rem;padding:.1rem 0}"
+        "[data-testid='stHeading'] h2{padding:.1rem 0}</style>",
+        unsafe_allow_html=True,
+    )
     st.title("DOMINO AI")
     st.caption("Emilia-Romagna · Alluvioni e continuità dei servizi essenziali")
     try:
@@ -602,9 +661,31 @@ def main() -> None:
                 "uv run --locked finale-nazionale-ai2b-contest exposure\n"
                 "uv run --locked finale-nazionale-ai2b-contest graph")
         return
+    demo = st.query_params.get("demo")
+    if demo == CONSELICE_DEMO and not st.session_state.get("conselice-demo-initialized"):
+        if "2023-05-20" in replay_days(model.exposure_doc, "EMSR664") and "039008" in set(model.municipalities["municipality_id"]):
+            st.session_state.update({
+                "history-kind": "Replay cumulativo",
+                "province:historical": "039",
+                "commune:historical:039": "039008",
+                "replay-activation": "EMSR664",
+                "replay-day:EMSR664": "2023-05-20",
+                "include-trace": False,
+            })
+        st.session_state["conselice-demo-initialized"] = True
+    if demo == CONSELICE_WHAT_IF and not st.session_state.get("conselice-what-if-initialized"):
+        cabin = model.assets.loc[model.assets["asset_id"].eq(CONSELICE_CABIN), "geometry"]
+        if not cabin.empty:
+            point = cabin.iloc[0].representative_point()
+            st.session_state.update({
+                "province:what_if": "039",
+                "flood-center:039008": (point.x, point.y),
+            })
+        st.session_state["conselice-what-if-initialized"] = True
     scenario_view, tools_view, model_view = st.tabs(["Scenario", "Strumenti", "Modello"])
     with scenario_view:
-        selected_mode = st.segmented_control("Modalità", list(MODES), default="Storico", key="scenario-mode")
+        initial_mode = "What-if" if demo == CONSELICE_WHAT_IF else "Storico"
+        selected_mode = st.segmented_control("Modalità", list(MODES), default=initial_mode, key="scenario-mode")
         scenario_tab(model, MODES[selected_mode or "Storico"])
     with tools_view:
         active = st.session_state.get("active-run")

@@ -28,6 +28,22 @@ BUDGET = {
 
 
 class GroundedAnswerTest(unittest.TestCase):
+    def test_highest_priority_answer_requires_the_graph_reason(self):
+        highest = {
+            "structure_id": "way/100", "name": "Ospedale", "category": "hospital",
+            "criticality": 1.0, "priority": 75.0, "E_ind": 0.75,
+            "direct_exposure": {"state": "not_detected"},
+            "candidates": [{"cabin_id": "way/200", "name": "Cabina Nord", "assumed_unavailable": True}],
+        }
+        lower = {**highest, "structure_id": "way/101", "name": "Altra struttura", "priority": 20.0}
+        question = "Dimmi qual è la struttura più a rischio e perché"
+        with patch("finale_nazionale_ai2b_contest.agent.generate_text", return_value={"text": "{{F01}}\n{{F02}}"}):
+            result = analyze(None, SCENARIO, [lower, highest], None, question=question)
+        self.assertEqual(result["status"], "generation_rejected")
+        self.assertIn("Ospedale è prima", result["answer"])
+        self.assertIn("Cabina Nord (ipotizzata indisponibile)", result["answer"])
+        self.assertIn("edge:way/200:way/100", result["citations"][-1]["evidence_ids"])
+
     def test_analysis_uses_validated_model_output_and_records_same_sources(self):
         response = {
             "text": "In sintesi, {{F02}}\nInoltre, {{F01}}\nPer il confronto, {{F04}}\n",
