@@ -1,0 +1,8 @@
+{
+"type": "FeatureCollection",
+"name": "EMSR664_AOI03_GRA_PRODUCT_areaOfInterestA_v1",
+"crs": { "type": "name", "properties": { "name": "urn:ogc:def:crs:OGC:1.3:CRS84" } },
+"features": [
+{ "type": "Feature", "properties": { "emsr_id": "EMSR664", "glide_no": "Not Applicable", "area_id": "03", "locality": "Castel Bolognese", "map_type": "Grading" }, "geometry": { "type": "Polygon", "coordinates": [ [ [ 11.839812478000056, 44.318921888000034 ], [ 11.755690420000064, 44.256650006000029 ], [ 11.719654504000061, 44.259033654000064 ], [ 11.706686164000075, 44.277031186000045 ], [ 11.782659975000058, 44.338296491000051 ], [ 11.839812478000056, 44.318921888000034 ] ] ] } }
+]
+}

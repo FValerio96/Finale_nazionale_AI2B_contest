@@ -1,0 +1,8 @@
+{
+"type": "FeatureCollection",
+"name": "EMSR664_AOI06_GRA_PRODUCT_areaOfInterestA_v1",
+"crs": { "type": "name", "properties": { "name": "urn:ogc:def:crs:OGC:1.3:CRS84" } },
+"features": [
+{ "type": "Feature", "properties": { "emsr_id": "EMSR664", "glide_no": "Not Applicable", "area_id": "06", "locality": "Budrio", "map_type": "Grading" }, "geometry": { "type": "Polygon", "coordinates": [ [ [ 11.859577125000044, 44.41102430400008 ], [ 11.671750843000041, 44.28679930800007 ], [ 11.376440268000067, 44.487950030000036 ], [ 11.426714455000024, 44.554949502000056 ], [ 11.505105941000068, 44.590591430000075 ], [ 11.648835098000063, 44.510284539000054 ], [ 11.859577125000044, 44.41102430400008 ] ] ] } }
+]
+}

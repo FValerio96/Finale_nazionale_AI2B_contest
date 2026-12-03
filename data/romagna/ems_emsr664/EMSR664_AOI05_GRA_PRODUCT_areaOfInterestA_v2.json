@@ -1,0 +1,8 @@
+{
+"type": "FeatureCollection",
+"name": "EMSR664_AOI05_GRA_PRODUCT_areaOfInterestA_v2",
+"crs": { "type": "name", "properties": { "name": "urn:ogc:def:crs:OGC:1.3:CRS84" } },
+"features": [
+{ "type": "Feature", "properties": { "emsr_id": "EMSR664", "glide_no": "Not Applicable", "area_id": "05", "locality": "Cesena", "map_type": "Grading" }, "geometry": { "type": "Polygon", "coordinates": [ [ [ 12.273735404000035, 44.149594633000049 ], [ 12.256291266000062, 44.109478541000044 ], [ 12.210729933000039, 44.116070324000077 ], [ 12.191564334000077, 44.145641896000029 ], [ 12.209926584000073, 44.161533585000029 ], [ 12.273735404000035, 44.149594633000049 ] ] ] } }
+]
+}

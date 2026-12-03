@@ -1,0 +1,8 @@
+{
+"type": "FeatureCollection",
+"name": "EMSR664_AOI08_GRA_PRODUCT_areaOfInterestA_v1",
+"crs": { "type": "name", "properties": { "name": "urn:ogc:def:crs:OGC:1.3:CRS84" } },
+"features": [
+{ "type": "Feature", "properties": { "emsr_id": "EMSR664", "glide_no": "Not Applicable", "area_id": "08", "locality": "Montalbano", "map_type": "Grading" }, "geometry": { "type": "Polygon", "coordinates": [ [ [ 11.316846536000071, 44.468783515000041 ], [ 11.310147893000021, 44.468729223000025 ], [ 11.310413219000054, 44.474117250000063 ], [ 11.31666864500005, 44.474016468000059 ], [ 11.316846536000071, 44.468783515000041 ] ] ] } }
+]
+}
