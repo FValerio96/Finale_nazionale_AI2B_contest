@@ -3,3 +3,6 @@ __pycache__/
 /data/raw/emilia-romagna/
 /data/processed/emilia-romagna/
 /data/models/
+node_modules
+dist
+.DS_Store

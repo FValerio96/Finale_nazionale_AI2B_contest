@@ -50,9 +50,11 @@ Il replay usa perimetri osservati Copernicus. Il What-if usa un perimetro geomet
 
 **Modifica costi ed efficacia** permette di aggiornare le ipotesi per ogni cabina e indicare la fonte di una stima. Il budget mostra spesa, residuo, interventi scelti e confronto dell’indice prima e dopo. L’indice misura un effetto simulato sulle dipendenze candidate.
 
-La mappa disegna gli archi candidati dalle cabine indisponibili agli edifici collegati. Gli archi riprendono il colore della cabina di origine. Nel pannello **Edifici collegati per cabina** si possono leggere anche i collegamenti che si sovrappongono sulla mappa.
+La mappa evidenzia i collegamenti stimati e, per l’elemento selezionato, mostra le cabine candidate o le strutture collegate e i percorsi a monte. **Cerca una struttura o una cabina** accetta nome, comune o ID OSM. Il camioncino di Lugo apre l’area di ammassamento censita con la fonte e lo stato dell’accessibilità.
 
-Il pannello **Strumenti** espone gli stessi tool usati da Qwen (strutture coinvolte, catena di una struttura, simulazione fuori servizio, top-K di strutture e cabine, budget con «al massimo K interventi», CER dell’area GSE, suscettibilità, sintesi del modello), con moduli generati dallo schema di ciascun tool. Ogni chiamata è registrata in `audit.jsonl`.
+Per la demo puoi aprire il [replay di Conselice del 20 maggio](http://127.0.0.1:8501/?demo=conselice-20) o il [What-if di Conselice](http://127.0.0.1:8501/?demo=conselice-what-if), sostituendo la porta se hai avviato Streamlit su una porta diversa.
+
+**Strumenti** mostra strutture coinvolte, catena di dipendenza e classifiche top-K di strutture e cabine. I risultati riportano le fonti e ogni richiesta viene registrata in `audit.jsonl`.
 
 ## Modello di suscettibilità
 
@@ -65,9 +67,9 @@ uv run --locked finale-nazionale-ai2b-contest flood-model  # M4: 40.000 punti, m
 
 ## AI locale e tracciabilità
 
-La **Spiegazione di Qwen** compare sotto la mappa. Si aggiorna in background con lo scenario e il budget attivi. **Rigenera con Qwen** permette di richiederla di nuovo. Il modello è Qwen2.5 1.5B Instruct in BF16 su CPU tramite Hugging Face Transformers. `prepare-model` scarica circa 3,09 GB una sola volta. Per il modello già salvato, Streamlit può essere avviato con `HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1 uv run --locked --offline streamlit run app.py`. Con `DOMINO_MODEL_PATH` è possibile puntare a una copia locale dei pesi.
+La **Chat con Qwen** usa lo scenario attivo, l’area filtrata e l’eventuale elemento selezionato sulla mappa. Il motore interroga i tool locali e fornisce a Qwen fatti verificati. Ogni risposta mostra le fonti e `audit.jsonl` registra le interrogazioni, i risultati e i riferimenti.
 
-Il recupero strutturato usa gli ID dello scenario per leggere fonti, ipotesi e risultati dal motore. Il modello compone la spiegazione, poi l’app valida i riferimenti e inserisce i valori esatti. Il pannello **Fonti e prova del calcolo** apre i record citati. `audit.jsonl` registra scenario, budget e risposte con le evidenze usate, la revisione del modello, i token e la latenza.
+`prepare-model` scarica circa 3,09 GB una sola volta. Per avviare Streamlit con i pesi già disponibili, usa `HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1 uv run --locked --offline streamlit run app.py`. `DOMINO_MODEL_PATH` indica una copia locale dei pesi e `DOMINO_LLM_DEVICE` accetta `auto`, `cpu`, `mps` o `cuda`.
 
 ```bash
 uv run --locked python -m unittest discover -s tests -v

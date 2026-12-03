@@ -1,4 +1,5 @@
 import json
+from dataclasses import dataclass
 from html import escape
 from pathlib import Path
 
@@ -8,12 +9,13 @@ import streamlit as st
 from branca.element import Element
 from shapely.geometry import shape
 
-from .domino import DominoModel
+from .domino import DominoModel, Scenario
 from .scenarios import ScenarioRun
 
 TYPES = {"substation": "Cabina", "hospital": "Ospedale", "nursing_home": "RSA", "school": "Scuola"}
 SYMBOLS = {"substation": "ϟ", "hospital": "+", "nursing_home": "+", "school": "■"}
 GRID_COLOR = "#8a4c10"
+CANDIDATE_COLOR = "#225d69"
 RESCUE_SITE_ID = "rescue:via-del-pero"
 RESCUE_SITE_NAME = "Via del Pero · Lugo"
 RESCUE_SITE_LATLON = (44 + 25 / 60 + 35.81 / 3600, 11 + 55 / 60 + 15.09 / 3600)
@@ -30,6 +32,7 @@ MAP_STYLE = """
 .domino-icon__node--observed {outline:2px solid #337f92;}
 .domino-icon__node--simulated {outline:2px dashed #665391;}
 .domino-icon__node--selected {outline:3px solid #376746;outline-offset:2px;}
+.domino-icon__node--focused {box-shadow:0 0 0 4px #337f9240,0 0 0 6px #225d69;}
 .domino-icon__node--rescue {width:32px;height:32px;border-radius:9px;background:#a33f31;}
 .domino-icon__label {position:absolute;top:31px;left:50%;transform:translateX(-50%);white-space:nowrap;
   padding:2px 5px;border-radius:4px;background:#fffefa;font:650 11px/1.2 system-ui;color:#163a3e;
@@ -49,6 +52,34 @@ def asset_name(model: DominoModel, asset_id: str) -> str:
 
 def asset_label(model: DominoModel, asset_id: str) -> str:
     return f"{asset_name(model, asset_id)} · {asset_id}"
+
+
+def connection_method(edge: dict) -> str:
+    return "Area convenzionale GSE" if str(edge.get("method", "")).startswith("gse") else "Prossimità"
+
+
+@dataclass(frozen=True)
+class MapSelection:
+    asset_id: str
+    candidate_links: tuple[dict, ...]
+    grid_links: tuple[tuple[str, str, dict], ...]
+
+
+def map_selection(model: DominoModel, scenario: Scenario, asset_id: str) -> MapSelection:
+    if model.records[asset_id]["category"] == "substation":
+        candidates = [data for _, _, data in model.graph.out_edges(asset_id, data=True)]
+        grid_edges = [(asset_id, cabin) for cabin in model.hv_graph[asset_id]] if asset_id in model.hv_graph else []
+    else:
+        candidates = model.explain_chain(asset_id, scenario)["candidates"]
+        grid_edges = set()
+        for edge in candidates:
+            path = edge.get("upstream_path") or []
+            grid_edges.update(tuple(sorted((a, b))) for a, b in zip(path, path[1:]))
+    return MapSelection(
+        asset_id,
+        tuple(sorted(candidates, key=lambda edge: (edge["cabin_id"], edge["structure_id"]))),
+        tuple((a, b, model.hv_graph[a][b]) for a, b in sorted(grid_edges)),
+    )
 
 
 def unavailable_connections(model: DominoModel, run: ScenarioRun) -> dict[str, list[str]]:
@@ -121,12 +152,15 @@ def flood_center_marker(center: tuple[float, float]) -> folium.FeatureGroup:
     return group
 
 
-def map_marker(layer, coords, identifier: str, label: str, category: str, color: str, *, selected: bool, observed: bool = False, simulated: bool = False, show_label: bool = False) -> None:
+def map_marker(layer, coords, identifier: str, label: str, category: str, color: str, *,
+               selected: bool, focused: bool = False, observed: bool = False, simulated: bool = False, show_label: bool = False) -> None:
     css = "domino-icon__node"
     if category == "substation":
         css += " domino-icon__node--cabin"
     if selected:
         css += " domino-icon__node--selected"
+    if focused:
+        css += " domino-icon__node--focused"
     if observed:
         css += " domino-icon__node--observed"
     if simulated:
@@ -136,12 +170,12 @@ def map_marker(layer, coords, identifier: str, label: str, category: str, color:
         node += f'<span class="domino-icon__label">{escape(label)}</span>'
     tooltip = f"{escape(label)} · {escape(identifier)}"
     folium.Marker(
-        coords, tooltip=tooltip, title=tooltip,
+        coords, tooltip=tooltip, title=tooltip, z_index_offset=1000 if focused else 0, bubbling_mouse_events=False,
         icon=folium.DivIcon(icon_size=(24, 24), icon_anchor=(12, 12), html=node, class_name="domino-icon leaflet-div-icon"),
     ).add_to(layer)
 
 
-def regional_map(model: DominoModel, run: ScenarioRun, budget: dict, scope_ids: set[str], focused_id: str | None,
+def regional_map(model: DominoModel, run: ScenarioRun, budget: dict, scope_ids: set[str], selection: MapSelection | None,
                  *, frame_rescue: bool = False) -> folium.Map:
     view = styled_map(tiles="OpenStreetMap", control_scale=True, prefer_canvas=True)
     replay = (run.inputs["activation"], run.inputs["day"]) if run.inputs.get("replay_id") else None
@@ -150,7 +184,7 @@ def regional_map(model: DominoModel, run: ScenarioRun, budget: dict, scope_ids: 
     if scope_ids:
         boundary["features"] = [feature for feature in boundary["features"] if feature["properties"]["municipality_id"] in scope_ids]
     folium.GeoJson(
-        boundary, name="Comuni ISTAT", style_function=lambda _: {"color": "#6b8074", "weight": 1, "fillOpacity": 0.04},
+        boundary, name="Comuni ISTAT", style_function=lambda _: {"color": "#6b8074", "weight": 1, "fillOpacity": 0.05},
         tooltip=folium.GeoJsonTooltip(fields=["name"], labels=False),
     ).add_to(view)
     for key, name, color, opacity, show in [
@@ -179,53 +213,69 @@ def regional_map(model: DominoModel, run: ScenarioRun, budget: dict, scope_ids: 
     connections = unavailable_connections(model, run)
     focal_ids = set(connections) | {key for buildings in connections.values() for key in buildings} | direct | simulated
     observed = direct | (set(run.unavailable) if run.mode in ("historical", "replay") else set())
-    lines = folium.FeatureGroup(name="Rete elettrica stimata", show=True).add_to(view)
+    candidate_pairs = {(edge["cabin_id"], edge["structure_id"]) for edge in selection.candidate_links} if selection else set()
+    lines = folium.FeatureGroup(name="Collegamenti delle cabine indisponibili", show=True).add_to(view)
     for i, (cabin_id, buildings) in enumerate(connections.items()):
         start = points[cabin_id]
         for building_id in buildings:
+            if (cabin_id, building_id) in candidate_pairs:
+                continue
             end = points[building_id]
             connection_arc(lines, (start.y, start.x), (end.y, end.x), asset_label(model, cabin_id),
                            asset_label(model, building_id), GRID_COLOR, (i % 5 - 2) * 0.065)
 
-    for row in [*run.rows, *(r for r in getattr(run, "to_verify", ()) if r["structure_id"] == focused_id)]:
-        target_id = row["structure_id"]
-        if target_id not in points:
-            continue
-        for edge in row["candidates"]:
-            origin_id = edge["cabin_id"]
-            if origin_id not in points or origin_id in connections or focused_id not in (target_id, origin_id):
-                continue
-            start = points[origin_id]
-            end = points[target_id]
-            method = "area convenzionale GSE" if str(edge.get("method", "")).startswith("gse") else "prossimità"
-            folium.PolyLine(
-                [(start.y, start.x), (end.y, end.x)], color=GRID_COLOR,
-                weight=2.3, opacity=0.8, dash_array="5 8", tooltip=f"Collegamento elettrico stimato ({method})",
-            ).add_to(lines)
-            focal_ids.add(origin_id)
-            path = edge.get("upstream_path") or []
-            if len(path) > 1 and all(key in points for key in path):
+    neighborhood = set()
+    focused_id = selection.asset_id if selection else None
+    if selection:
+        neighbors = folium.FeatureGroup(name="Collegamenti dell’elemento selezionato").add_to(view)
+        grid_nodes = set()
+        for edge in selection.candidate_links:
+            cabin, building = edge["cabin_id"], edge["structure_id"]
+            if cabin in points.index and building in points.index:
+                start, end = points[cabin], points[building]
                 folium.PolyLine(
-                    [(points[key].y, points[key].x) for key in path], color=GRID_COLOR, weight=3, opacity=0.9,
-                    tooltip=f"Possibile dipendenza a monte (rete AT ricostruita da OSM) · {edge.get('upstream_state')}",
-                ).add_to(lines)
-                focal_ids.update(path)
-        if focused_id == target_id and row.get("cod_ac"):
-            area = gse_area_layer(model.package, model.report["output"]["sha256"], row["cod_ac"])
+                    [(start.y, start.x), (end.y, end.x)], color=CANDIDATE_COLOR, weight=4,
+                    dash_array="7 6", tooltip=(f"{escape(asset_label(model, cabin))} → {escape(asset_label(model, building))}"
+                                                f" · {connection_method(edge)}"),
+                ).add_to(neighbors)
+                neighborhood.update((cabin, building))
+        for origin, target, _ in selection.grid_links:
+            if origin in points.index and target in points.index:
+                start, end = points[origin], points[target]
+                folium.PolyLine(
+                    [(start.y, start.x), (end.y, end.x)], color=GRID_COLOR, weight=4,
+                    tooltip=f"{escape(asset_label(model, origin))} ↔ {escape(asset_label(model, target))} · Rete AT OSM",
+                ).add_to(neighbors)
+                grid_nodes.update((origin, target))
+        if focused_id in points.index:
+            neighborhood.add(focused_id)
+        record = model.records[focused_id]
+        if record["category"] == "substation":
+            neighborhood.update(grid_nodes)
+        elif record.get("cod_ac"):
+            code = record["cod_ac"]
+            area = gse_area_layer(model.package, model.report["output"]["sha256"], code)
             if area:
-                folium.GeoJson(area, name=f"Area convenzionale GSE {row['cod_ac']}",
-                    style_function=lambda _: {"color": "#55796b", "fillOpacity": 0.04, "weight": 2, "dashArray": "4 4"},
-                               tooltip=f"Area convenzionale GSE · {row['cod_ac']} · Fonte: GSE").add_to(view)
+                folium.GeoJson(area, name=f"Area convenzionale GSE {code}",
+                               style_function=lambda _: {"color": "#55796b", "fillOpacity": 0.04, "weight": 2, "dashArray": "4 4"},
+                               tooltip=f"Area convenzionale GSE · {escape(code)} · Fonte: GSE").add_to(view)
+        focal_ids.update(neighborhood | grid_nodes)
+        if run.scenario:
+            for asset_id in neighborhood | grid_nodes:
+                exposure = model.asset_exposure(asset_id, run.scenario)["state"]
+                if exposure == "flooded_area":
+                    observed.add(asset_id)
+                elif exposure == "simulated_intersection":
+                    simulated.add(asset_id)
 
     markers = folium.FeatureGroup(name="Elementi nello scenario").add_to(view)
-    if focused_id in points:
-        focal_ids.add(focused_id)
     for asset_id in sorted(focal_ids):
         point = points[asset_id]
         category = model.records[asset_id]["category"]
-        color = GRID_COLOR if category == "substation" else "#163a3e" if asset_id in affected | direct | simulated else "#526861"
+        involved = asset_id in affected or asset_id in direct or asset_id in simulated or asset_id == focused_id
+        color = GRID_COLOR if category == "substation" else "#163a3e" if involved else "#526861"
         map_marker(markers, (point.y, point.x), asset_id, asset_name(model, asset_id), category, color,
-                   selected=asset_id in interventions, observed=asset_id in observed,
+                   selected=asset_id in interventions, focused=asset_id == focused_id, observed=asset_id in observed,
                    simulated=asset_id in simulated or bool(footprint and asset_id in run.unavailable),
                    show_label=asset_id == focused_id or (asset_id in connections and len(connections) <= 8))
 
@@ -244,16 +294,15 @@ def regional_map(model: DominoModel, run: ScenarioRun, budget: dict, scope_ids: 
     ).add_to(rescue)
 
     choosing_new_commune = run.mode == "what_if" and scope_ids != {run.inputs.get("municipality_id")}
-    filtered_replay = run.mode in ("historical", "replay") and 0 < len(scope_ids) < len(model.municipalities)
-    if not filtered_replay and not choosing_new_commune and (footprint or (focal_ids and (connections or run.mode in ("historical", "replay")))):
+    if neighborhood:
+        west, south, east, north = points.loc[sorted(neighborhood)].total_bounds
+        bounds = [(south, west), (north, east)]
+    elif not choosing_new_commune and (footprint or (focal_ids and (connections or run.mode == "historical"))):
         bounds_parts = []
         if footprint:
             bounds_parts.append(shape(footprint).bounds)
         if focal_ids:
             bounds_parts.append(points.loc[list(focal_ids)].total_bounds)
-        if frame_rescue:
-            lat, lon = RESCUE_SITE_LATLON
-            bounds_parts.append((lon, lat, lon, lat))
         west, south, east, north = (min(parts) if i < 2 else max(parts) for i, parts in enumerate(zip(*bounds_parts, strict=True)))
         padding = max((east - west) * 0.15, (north - south) * 0.15, 0.012)
         bounds = [(south - padding, west - padding), (north + padding, east + padding)]
@@ -261,6 +310,13 @@ def regional_map(model: DominoModel, run: ScenarioRun, budget: dict, scope_ids: 
         scope = model.municipalities.loc[model.municipalities["municipality_id"].isin(scope_ids)]
         west, south, east, north = (scope if not scope.empty else model.municipalities).total_bounds
         bounds = [(south, west), (north, east)]
-    view.fit_bounds(bounds, padding=(22, 22))
+    if frame_rescue:
+        (south, west), (north, east) = bounds
+        lat, lon = RESCUE_SITE_LATLON
+        if footprint:
+            fw, fs, fe, fn = shape(footprint).bounds
+            west, south, east, north = min(west, fw), min(south, fs), max(east, fe), max(north, fn)
+        bounds = [(min(south, lat), min(west, lon)), (max(north, lat), max(east, lon))]
+    view.fit_bounds(bounds, padding=(32, 32) if neighborhood else (22, 22), max_zoom=16 if neighborhood else None)
     folium.LayerControl(position="topright").add_to(view)
     return view

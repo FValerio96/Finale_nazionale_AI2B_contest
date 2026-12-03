@@ -85,7 +85,7 @@ class PredictiveScenarioTests(unittest.TestCase):
         (target / "asset_scores.json").write_text(json.dumps({
             "admitted_scorer": admitted, "threshold": 0.5, "threshold_rule": "test",
             "assets": {"C1": {"model_score": 0.9, "model_percentile": 99, "admitted_score": 0.9, "outside_training_area": False},
-                       "C2": {"model_score": 0.9, "model_percentile": 99, "admitted_score": 0.9, "outside_training_area": True}},
+                       "C2": {"model_score": 0.0006, "model_percentile": 24.4, "admitted_score": 0.9, "outside_training_area": True}},
         }), encoding="utf-8")
         return Path(directory)
 
@@ -120,3 +120,16 @@ class PredictiveScenarioTests(unittest.TestCase):
             cabins, details = predictive_cabins(model.data_dir, model)
             self.assertEqual(cabins, ["C1"])
             self.assertTrue(details["available"])
+
+    def test_asset_score_preserves_small_values_and_explains_the_percentile(self):
+        import tempfile
+
+        from finale_nazionale_ai2b_contest.flood_model.scoring import asset_score
+
+        with tempfile.TemporaryDirectory() as directory:
+            data_dir = self.write_scores(directory, "B1_logistica_quota_distanza")
+            score = asset_score(data_dir, "C2")
+        self.assertEqual(score["model_score"], 0.0006)
+        self.assertTrue(score["text"].startswith("L’elemento è fuori dall’area di addestramento."))
+        self.assertIn("0,0006 su una scala da 0 a 1", score["text"])
+        self.assertIn("superiore al 24,4% dei punteggi dei punti di addestramento", score["text"])

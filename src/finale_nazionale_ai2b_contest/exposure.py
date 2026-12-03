@@ -124,3 +124,14 @@ def replay_days(document: dict, activation: str) -> list[str]:
         for value in dates.values() if value
     }
     return sorted(days)
+
+
+def replay_products(document: dict, activation: str, day: str) -> set[str]:
+    return {
+        snapshot for snapshot, dates in document.get("coverage_sources", {}).items()
+        if snapshot.startswith(activation + "-") and any(value and value[:10] <= day for value in dates.values())
+    } | {
+        feature["snapshot_id"] for feature in document.get("features", {}).values()
+        if feature["snapshot_id"].startswith(activation + "-")
+        and (acquired := feature.get("acquisition_at")) and acquired[:10] <= day
+    }

@@ -41,13 +41,18 @@ def asset_score(data_dir: Path, asset_id: str) -> dict:
     entry = scores["assets"].get(asset_id)
     if entry is None:
         raise ValueError(f"Nessun punteggio per {asset_id}.")
-    percentile = entry["model_percentile"]
-    text = (f"Punteggio sperimentale di suscettibilità all'allagamento: {entry['model_score']:.2f} "
-            f"(percentile {percentile:.0f} dei punti di addestramento).")
-    if entry["outside_training_area"]:
-        text += " L'elemento è fuori dall'area di addestramento: il punteggio è un'estrapolazione."
+    value = f"{entry['model_score']:.4f}".replace(".", ",")
+    percentile = f"{entry['model_percentile']:.1f}".replace(".", ",")
+    outside = entry["outside_training_area"]
+    text = "L’elemento è fuori dall’area di addestramento. " if outside else ""
+    text += (
+        f"Il punteggio sperimentale {'estrapolato ' if outside else ''}è {value} su una scala da 0 a 1. "
+        f"È superiore al {percentile}% dei punteggi dei punti di addestramento."
+    )
+    if outside:
+        text += " Gli elementi fuori area sono esclusi dallo scenario predittivo."
     return {**entry, "asset_id": asset_id, "text": text, "evidence_id": RULE_ID,
-            "admitted_scorer": scores["admitted_scorer"], "threshold": scores.get("threshold")}
+            "version": scores.get("version"), "admitted_scorer": scores["admitted_scorer"], "threshold": scores.get("threshold")}
 
 
 def model_summary(data_dir: Path) -> dict:
