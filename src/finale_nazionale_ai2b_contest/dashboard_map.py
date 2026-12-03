@@ -63,17 +63,34 @@ def connection_arc(layer, start, end, cabin: str, building: str, color: str, ben
 
 
 @st.cache_data(show_spinner=False, max_entries=32)
-def map_layers(package: Path, version: str, snapshot_id: str | None) -> dict:
+def map_layers(package: Path, version: str, snapshot_id: str | None, replay: tuple[str, str] | None = None) -> dict:
     municipalities = gpd.read_file(package, layer="municipalities", columns=["name", "municipality_id", "province_id"])
     layers = {"municipalities": display_geometries(municipalities, tolerance=80)}
-    if snapshot_id:
-        condition = "snapshot_id = '" + snapshot_id.replace("'", "''") + "'"
-        floods = gpd.read_file(package, layer="ems_floods", columns=["class"], where=condition)
-        footprint = gpd.read_file(package, layer="ems_coverage", columns=["source_id"], where=condition)
-        layers["floods"] = display_geometries(floods.loc[floods["class"].eq("flooded_area")], tolerance=15)
-        layers["traces"] = display_geometries(floods.loc[floods["class"].eq("flood_trace")], tolerance=15)
-        layers["coverage"] = display_geometries(footprint, tolerance=30)
+    if snapshot_id or replay:
+        if replay:
+            # Replay cumulativo: tutte le feature e le coperture dell'attivazione acquisite fino al giorno scelto.
+            condition = "snapshot_id LIKE '" + replay[0].replace("'", "''") + "-%'"
+        else:
+            condition = "snapshot_id = '" + snapshot_id.replace("'", "''") + "'"
+        floods = gpd.read_file(package, layer="ems_floods", columns=["class", "acquisition_at"], where=condition)
+        footprint = gpd.read_file(package, layer="ems_coverage", columns=["source_id", "acquisition_at"], where=condition)
+        if replay:
+            floods = floods.loc[floods["acquisition_at"].fillna("9999").str[:10] <= replay[1]]
+            footprint = footprint.loc[footprint["acquisition_at"].fillna("9999").str[:10] <= replay[1]]
+        layers["floods"] = display_geometries(floods.loc[floods["class"].eq("flooded_area")].drop(columns="acquisition_at"), tolerance=15)
+        layers["traces"] = display_geometries(floods.loc[floods["class"].eq("flood_trace")].drop(columns="acquisition_at"), tolerance=15)
+        layers["coverage"] = display_geometries(footprint.drop(columns="acquisition_at"), tolerance=30)
     return layers
+
+
+@st.cache_data(show_spinner=False, max_entries=64)
+def gse_area_layer(package: Path, version: str, cod_ac: str) -> dict | None:
+    condition = "cod_ac = '" + cod_ac.replace("'", "''") + "'"
+    try:
+        areas = gpd.read_file(package, layer="gse_areas", where=condition)
+    except Exception:  # GeoPackage precedente senza il layer
+        return None
+    return display_geometries(areas, tolerance=20) if len(areas) else None
 
 
 def display_geometries(frame: gpd.GeoDataFrame, tolerance: float) -> dict:
@@ -120,7 +137,8 @@ def map_marker(layer, coords, identifier: str, label: str, category: str, color:
 
 def regional_map(model: DominoModel, run: ScenarioRun, budget: dict, scope_ids: set[str], focused_id: str | None) -> folium.Map:
     view = styled_map(tiles="OpenStreetMap", control_scale=True, prefer_canvas=True)
-    layers = map_layers(model.package, model.report["output"]["sha256"], run.snapshot_id)
+    replay = (run.inputs["activation"], run.inputs["day"]) if run.inputs.get("replay_id") else None
+    layers = map_layers(model.package, model.report["output"]["sha256"], run.snapshot_id, replay)
     boundary = layers["municipalities"]
     if scope_ids:
         boundary["features"] = [feature for feature in boundary["features"] if feature["properties"]["municipality_id"] in scope_ids]
@@ -148,12 +166,12 @@ def regional_map(model: DominoModel, run: ScenarioRun, budget: dict, scope_ids: 
 
     points = model.assets.set_index("asset_id").geometry.representative_point()
     affected = {row["structure_id"] for row in run.rows if row["possible_indirect_exposure"]}
-    direct = {row["structure_id"] for row in run.rows if row["direct_exposure"]["state"] == "intersected"}
+    direct = {row["structure_id"] for row in run.rows if row["direct_exposure"]["state"] == "flooded_area"}
     simulated = {row["structure_id"] for row in run.rows if row["direct_exposure"]["state"] == "simulated_intersection"}
     interventions = set(budget["selected_cabin_ids"])
     connections = unavailable_connections(model, run)
     focal_ids = set(connections) | {key for buildings in connections.values() for key in buildings} | direct | simulated
-    observed = model.exposure.get(run.snapshot_id, {}).get("flood_intersections", {})
+    observed = direct | (set(run.unavailable) if run.mode in ("historical", "replay") else set())
     lines = folium.FeatureGroup(name="Collegamenti delle cabine indisponibili", show=True).add_to(view)
     cabin_colors = {key: EDGE_COLORS[i % len(EDGE_COLORS)] for i, key in enumerate(connections)}
     for i, (cabin_id, buildings) in enumerate(connections.items()):
@@ -163,7 +181,7 @@ def regional_map(model: DominoModel, run: ScenarioRun, budget: dict, scope_ids: 
             connection_arc(lines, (start.y, start.x), (end.y, end.x), asset_label(model, cabin_id),
                            asset_label(model, building_id), cabin_colors[cabin_id], (i % 5 - 2) * 0.065)
 
-    for row in run.rows:
+    for row in [*run.rows, *(r for r in getattr(run, "to_verify", ()) if r["structure_id"] == focused_id)]:
         target_id = row["structure_id"]
         if target_id not in points:
             continue
@@ -173,11 +191,25 @@ def regional_map(model: DominoModel, run: ScenarioRun, budget: dict, scope_ids: 
                 continue
             start = points[origin_id]
             end = points[target_id]
+            method = "area convenzionale GSE" if str(edge.get("method", "")).startswith("gse") else "prossimità"
             folium.PolyLine(
                 [(start.y, start.x), (end.y, end.x)], color="#96b3c8",
-                weight=2.3, opacity=0.8, dash_array="5 8", tooltip="Dipendenza candidata stimata",
+                weight=2.3, opacity=0.8, dash_array="5 8", tooltip=f"Collegamento elettrico stimato ({method})",
             ).add_to(lines)
             focal_ids.add(origin_id)
+            path = edge.get("upstream_path") or []
+            if len(path) > 1 and all(key in points for key in path):
+                folium.PolyLine(
+                    [(points[key].y, points[key].x) for key in path], color="#f4a259", weight=3, opacity=0.9,
+                    tooltip=f"Possibile dipendenza a monte (rete AT ricostruita da OSM) · {edge.get('upstream_state')}",
+                ).add_to(lines)
+                focal_ids.update(path)
+        if focused_id == target_id and row.get("cod_ac"):
+            area = gse_area_layer(model.package, model.report["output"]["sha256"], row["cod_ac"])
+            if area:
+                folium.GeoJson(area, name=f"Area convenzionale GSE {row['cod_ac']}",
+                               style_function=lambda _: {"color": "#69f1bc", "fillOpacity": 0.04, "weight": 2, "dashArray": "4 4"},
+                               tooltip=f"Area convenzionale GSE · {row['cod_ac']} · Fonte: GSE").add_to(view)
 
     markers = folium.FeatureGroup(name="Elementi nello scenario").add_to(view)
     if focused_id in points:

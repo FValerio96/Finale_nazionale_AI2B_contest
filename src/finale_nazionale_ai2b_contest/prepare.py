@@ -5,8 +5,12 @@ from tempfile import TemporaryDirectory
 import geopandas as gpd
 import pandas as pd
 
+from .config import scoring_config
 from .copernicus import read_copernicus
-from .openstreetmap import OSM_URL, read_osm_assets
+from .dedup import deduplicate
+from .gse import assign_areas, read_gse_areas
+from .openstreetmap import OSM_URL, read_osm_assets, read_power_lines
+from .power_lines import private_hv_station
 from .sources import download_missing, source_file
 
 REGION_ID = "08"
@@ -27,14 +31,35 @@ def prepare_region(data_dir: Path, *, download: bool = False) -> Path:
     if not osm.is_file():
         raise FileNotFoundError(f"Estratto OSM mancante in {osm}. Esegui prepare --download per acquisirlo.")
     assets, osm_report = read_osm_assets(osm, municipalities)
+    rules = scoring_config()["dedup"]
+    assets, dedup_report = deduplicate(
+        assets, same_name_m=rules["same_name_m"], untyped_to_primary_m=rules["untyped_to_primary_m"],
+        possible_m=rules["possible_duplicate_m"],
+    )
+    region = municipalities.geometry.union_all()
+    gse_areas, gse_report = read_gse_areas(data_dir, region, download=download)
+    assets["cod_ac"], assignment = assign_areas(assets, gse_areas)
+    gse_report["assignment"] = assignment
+    private = [private_hv_station(record) for record in assets.to_dict("records")]
+    assets["data_issues"] = [
+        json.dumps(sorted(set(json.loads(issues)) | ({"private_hv_station"} if flag else set())))
+        for issues, flag in zip(assets["data_issues"], private, strict=True)
+    ]
+    lines, lines_report = read_power_lines(osm)
+    lines = lines.loc[lines["power"].eq("line") | (lines["max_voltage_v"].fillna(0) >= 132_000)].reset_index(drop=True)
+    lines_report["stored"] = len(lines)
+    lines_report["private_hv_station_candidates"] = sorted(assets.loc[private, "asset_id"])
     floods, footprints, ems_report = read_copernicus(
-        data_dir, raw / "copernicus", municipalities.geometry.union_all(), download=download,
+        data_dir, raw / "copernicus", region, download=download,
     )
     report = {
         "region": {"id": REGION_ID, "name": "Emilia-Romagna"},
         "crs": "EPSG:4326",
         "municipalities": municipal_report,
         "openstreetmap": osm_report,
+        "deduplication": dedup_report,
+        "gse_areas": gse_report,
+        "power_lines": lines_report,
         "copernicus": ems_report,
         "sources": {
             "istat": {**source_file(istat, data_dir), "reference_date": "2024-01-01"},
@@ -47,6 +72,8 @@ def prepare_region(data_dir: Path, *, download: bool = False) -> Path:
         "osm_assets": assets,
         "ems_floods": floods,
         "ems_coverage": footprints,
+        "gse_areas": gse_areas,
+        "power_lines": lines,
     }
     output.mkdir(parents=True, exist_ok=True)
     with TemporaryDirectory(dir=output.parent) as staging_dir:

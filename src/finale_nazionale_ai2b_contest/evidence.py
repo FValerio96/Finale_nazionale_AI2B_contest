@@ -5,7 +5,7 @@ from zipfile import BadZipFile, ZipFile
 
 import geopandas as gpd
 
-from .domino import SCORE_VERSION, DominoModel
+from .domino import FORMULA, SCORE_VERSION, DominoModel
 
 ISTAT_URL = "https://www.istat.it/notizia/confini-delle-unita-amministrative-a-fini-statistici-al-1-gennaio-2018-2/"
 IDROGEO_URL = "https://idrogeo.isprambiente.it/app/page/open-data"
@@ -28,13 +28,27 @@ def build_evidence(
         raise ValueError("Il catalogo regionale è richiesto per questo scenario.")
     add(f"hypothesis:{run_id}", "hypothesis", "Parametri dello scenario", scenario)
     graph_version = "synthetic-v1" if synthetic else model.graph.graph.get("version")
-    add(f"rule:{SCORE_VERSION}", "calculation", "Calcolo dell’indice indiretto", {
-        "formula": "100 × criticità × somma dei pesi relativi delle cabine ipotizzate indisponibili",
-        "classification": "Indice di priorità simulato",
+    add(f"rule:{SCORE_VERSION}", "calculation", "Calcolo della priorità", {
+        "formula": FORMULA,
+        "classification": "Indice di priorità simulato, logica a tre valori: sconosciuto ≠ 0",
         "version": SCORE_VERSION,
         "graph_version": graph_version,
         "geopackage_sha256": None if synthetic else model.report["output"]["sha256"],
     })
+    policy = getattr(model, "policy", None) if model is not None else None
+    if policy:
+        add(f"rule:{policy}", "calculation", f"Collegamento elettrico stimato · {policy}", {
+            "policy": policy,
+            "rule": ("primarie nella stessa area convenzionale GSE; se assenti, sottostazioni senza tipo; altrimenti nessuna"
+                     if policy == "gse_rule_v1" else "fino a 3 primarie o senza tipo entro 5 km"),
+            "verified": False,
+        })
+    if model is not None and not synthetic and getattr(model, "max_depth", 1) >= 2:
+        add("rule:upstream_isolation_v1", "calculation", "Possibile dipendenza a monte (rete AT ricostruita da OSM)", {
+            "rule": "BFS ottimista e pessimista verso le stazioni di trasmissione su linee ≥ 132 kV; isolata = 0,5",
+            "hv_links": len(model.graph_data.get("hv_links", [])) if hasattr(model, "graph_data") else None,
+            "sources": len(model.sources),
+        }, "https://www.openstreetmap.org/copyright")
 
     structures = {row["structure_id"]: row for row in rows}
     cabinets = {edge["cabin_id"]: edge for row in rows for edge in row.get("candidates", [])}
@@ -74,39 +88,74 @@ def build_evidence(
                 }, IDROGEO_URL)
 
         snapshot = scenario.get("snapshot_id")
-        if snapshot in model.products:
-            product = model.products[snapshot]
-            add(f"ems:{snapshot}", "copernicus", f"Copernicus EMS · {product['aoi_name']}", {
+        exposures = [item["direct_exposure"] for item in [*structures.values(), *cabinets.values()]]
+        feature_ids = {key for item in exposures for key in [*item["flood_feature_ids"], *item.get("trace_feature_ids", [])]}
+        coverage = set()
+        for item in exposures:
+            for key in item["coverage_source_ids"]:
+                if isinstance(key, str) and ":" in key:
+                    snap, source_id = key.rsplit(":", 1)
+                    coverage.add((snap, int(source_id)))
+                elif snapshot is not None:
+                    coverage.add((snapshot, int(key)))
+        catalog = model.exposure_doc.get("features", {}) if hasattr(model, "exposure_doc") else {}
+        snapshots = {snapshot} if snapshot in model.products else set()
+        snapshots |= {catalog[key]["snapshot_id"] for key in feature_ids if key in catalog}
+        snapshots |= {snap for snap, _ in coverage}
+        for snap in sorted(s for s in snapshots if s in model.products):
+            product = model.products[snap]
+            add(f"ems:{snap}", "copernicus", f"Copernicus EMS · {product['aoi_name']} · {snap}", {
                 **product, "source_type": "Prodotto osservato",
             }, product.get("url"))
-            exposures = [item["direct_exposure"] for item in [*structures.values(), *cabinets.values()]]
-            feature_ids = {key for item in exposures for key in item["flood_feature_ids"]}
-            coverage_ids = {key for item in exposures for key in item["coverage_source_ids"]}
-            if feature_ids:
-                features = flood_details(model.package, snapshot, model.report["output"]["sha256"])
+            own = sorted(key for key in feature_ids if key.startswith(snap + ":"))
+            if own:
+                features = flood_details(model.package, snap, model.report["output"]["sha256"])
                 layer = product_member(model.package.parents[2] / product["file"], product["observed_event_format"])
-                for feature_id in sorted(feature_ids):
+                for feature_id in own:
                     add(f"ems-feature:{feature_id}", "copernicus", f"Geometria osservata · {feature_id}", {
-                        "snapshot_id": snapshot, "feature_id": feature_id,
+                        "snapshot_id": snap, "feature_id": feature_id,
                         "source_row_index": int(feature_id.rsplit(":", 1)[1]), "source_layer": layer,
                         "archive": product["file"], "sha256": product["sha256"],
-                        **features.get(feature_id, {}),
+                        **features.get(feature_id, {}), **catalog.get(feature_id, {}),
                     }, product.get("url"))
             for source in product.get("post_event_sources", []):
                 source_id = source["source_id"]
-                if source_id in coverage_ids:
-                    add(f"ems-coverage:{snapshot}:{source_id}", "copernicus", f"Copertura EMS · {source['name']}", {
-                        **source, "snapshot_id": snapshot, "source_layer": "imageFootprintA",
+                if (snap, source_id) in coverage:
+                    add(f"ems-coverage:{snap}:{source_id}", "copernicus", f"Copertura EMS · {source['name']}", {
+                        **source, "snapshot_id": snap, "source_layer": "imageFootprintA",
                         "source_key": "or_src_id", "archive": product["file"], "sha256": product["sha256"],
                     }, product.get("url"))
+        if scenario.get("parameters", {}).get("replay_id"):
+            params = scenario["parameters"]
+            add(params["replay_id"], "calculation", f"Replay cumulativo · {params['activation']} · {params['day']}", {
+                "rule": "unione dei prodotti acquisiti fino alla fine del giorno; precedenza flooded_area > flood_trace > not_detected > unknown",
+                "include_flood_trace": params["include_flood_trace"], "products": sorted(snapshots),
+            })
+        for code in sorted({row.get("cod_ac") for row in structures.values() if row.get("cod_ac")}):
+            add(f"gse:{code}", "gse", f"Area convenzionale GSE · {code}", {
+                **{k: v for k, v in model.report.get("gse_areas", {}).items() if k in ("file", "sha256", "scope", "retrieved_at")},
+                "cod_ac": code, "field": "COD_AC", "attribution": "Fonte: GSE",
+            }, "https://www.gse.it/servizi-per-te/autoconsumo/mappa-interattiva-delle-cabine-primarie")
+        from .flood_model.scoring import RULE_ID, model_report
+
+        report = model_report(model.data_dir) if hasattr(model, "data_dir") else None
+        if report is not None:
+            add(RULE_ID, "model", "Modello ML di suscettibilità (punteggio sperimentale)", {
+                "version": report["version"], "admitted_scorer": report["admitted_scorer"],
+                "mean_roc_auc": report["evaluation"]["summary"]["HGB_fm1"]["mean_roc_auc"],
+                "best_baseline": report["gate"]["best_baseline"], "model_passed": report["gate"]["model_passed"],
+                "note": "Non entra nella priorità e non modifica lo stato osservato.",
+            })
 
     for structure_id, row in structures.items():
         for edge in row.get("candidates", []):
             cabin = edge["cabin_id"]
-            add(f"edge:{cabin}:{structure_id}", "hypothesis", f"Dipendenza candidata · {cabin} → {structure_id}", {
+            add(f"edge:{cabin}:{structure_id}", "hypothesis", f"Collegamento elettrico stimato ({'area convenzionale GSE' if str(edge.get('method', '')).startswith('gse') else 'prossimità'}) · {cabin} → {structure_id}", {
                 "structure_id": structure_id, "cabin_id": cabin, "graph_version": graph_version,
                 "distance_m": edge.get("distance_m"), "relative_weight": edge.get("relative_weight"),
-                "method": edge.get("method"), "assumed_unavailable": edge["assumed_unavailable"],
+                "method": edge.get("method"), "policy": edge.get("policy"), "cod_ac": edge.get("cod_ac"),
+                "assumed_unavailable": edge["assumed_unavailable"], "upstream_state": edge.get("upstream_state"),
+                "contribution": edge.get("contribution"),
             })
 
     if budget is not None:

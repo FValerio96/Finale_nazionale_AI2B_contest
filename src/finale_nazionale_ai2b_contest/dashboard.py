@@ -4,6 +4,7 @@ from dataclasses import asdict
 from math import isfinite
 from pathlib import Path
 
+import pandas as pd
 import streamlit as st
 from shapely.geometry import Point
 from streamlit_folium import st_folium
@@ -11,9 +12,12 @@ from streamlit_folium import st_folium
 from .agent import analyze, build_evidence, write_audit
 from .budget import InterventionParameters, optimize_budget
 from .dashboard_map import asset_label, asset_name, flood_center_marker, regional_map, unavailable_connections
-from .domino import DominoModel
+from .domino import FORMULA, DominoModel
+from .exposure import replay_days
 from .prepare import REGION_SLUG
-from .scenarios import HISTORICAL_DEMO, flood_what_if_run, historical_run
+from .ranking import top_k_structures
+from .scenarios import HISTORICAL_DEMO, flood_what_if_run, historical_run, predictive_run, replay_run
+from .tools import TOOLS, ToolContext, call_tool
 
 DATA = Path("data")
 PROCESSED = DATA / "processed" / REGION_SLUG
@@ -22,11 +26,23 @@ MODES = {"Storico": "historical", "What-if": "what_if"}
 PROVINCES = dict(zip(["033", "034", "035", "036", "037", "038", "039", "040", "099"], [
     "Piacenza", "Parma", "Reggio Emilia", "Modena", "Bologna", "Ferrara", "Ravenna", "Forlì-Cesena", "Rimini",
 ], strict=True))
+# Vocabolario obbligatorio della guida (§ «Come usare questa guida»).
 EXPOSURE = {
-    "intersected": "Interseca l’allagamento osservato", "not_detected": "Intersezione non rilevata",
-    "unknown": "Copertura insufficiente", "simulated_intersection": "Interseca l’area alluvionale simulata",
-    "outside_simulated_area": "Fuori dal perimetro simulato",
+    "flooded_area": "In area allagata osservata (EMS)", "flood_trace": "In traccia di allagamento osservata",
+    "not_detected": "Non intersecata nella copertura EMS analizzata", "unknown": "Dato sconosciuto: fuori copertura EMS",
+    "simulated_intersection": "Interseca l’area alluvionale simulata", "outside_simulated_area": "Fuori dal perimetro simulato",
 }
+UPSTREAM = {
+    "isolated": "Isolata a monte (rete AT ricostruita da OSM)", "connected": "Collegata a monte",
+    "unknown": "Stato a monte sconosciuto", "not_needed": "Già ipotizzata indisponibile",
+    "not_evaluated": "Livello 2 non valutato",
+}
+FLAGS = {
+    "direct": "Esposizione diretta", "indirect_possible": "Possibile esposizione indiretta",
+    "upstream_possible": "Possibile dipendenza a monte", "to_verify": "Dati da verificare",
+}
+FLAG_LABELS = {**FLAGS, "indirect_robust": "Esposizione indiretta robusta"}
+POLICIES = {"gse_rule_v1": "Area convenzionale GSE", "proximity_v1": "Prossimità (5 km)"}
 
 
 @st.cache_resource(show_spinner="Caricamento dei dati regionali…")
@@ -78,6 +94,17 @@ def select_flood_center(map_key: str, model: DominoModel) -> None:
     st.session_state.pop("flood-center-warning", None)
 
 
+def model_options(model: DominoModel) -> DominoModel:
+    """Politica del collegamento e livello 2: le stesse scelte della sensibilità nella scheda."""
+    with st.expander("Ipotesi del collegamento elettrico", expanded=False):
+        one, two = st.columns(2)
+        policy = one.radio("Collegamento struttura → cabina", list(POLICIES), format_func=POLICIES.get, horizontal=True, key="policy")
+        level_two = two.toggle("Livello 2: cabina → rete AT → stazione", value=True, key="level-two",
+                               help="Propagazione solo verso monte, mai da struttura a struttura.")
+        st.caption("Collegamento elettrico stimato: le candidate non sono collegamenti verificati dal distributore.")
+    return model.with_options(policy=policy, max_depth=2 if level_two else 1)
+
+
 def scenario_controls(model: DominoModel, mode: str):
     communes = model.municipalities
     one, two = st.columns(2)
@@ -85,7 +112,8 @@ def scenario_controls(model: DominoModel, mode: str):
     province = one.selectbox(province_label, [None, *PROVINCES], format_func=lambda key: PROVINCES.get(key, "Tutta l’Emilia-Romagna"), key=f"province:{mode}")
     area = communes.loc[communes["province_id"].eq(province)] if province else communes
     names = area.set_index("municipality_id")["name"].to_dict()
-    mode_key = f"run:{mode}"
+    signature = (model.policy, model.max_depth)
+    mode_key = f"run:{mode}:{signature}"
 
     if mode == "historical":
         commune = two.selectbox("Comune in mappa", [None, *sorted(names, key=names.get)], format_func=lambda key: names.get(key, "Tutti i comuni"), key=f"commune:{mode}:{province}")
@@ -93,19 +121,29 @@ def scenario_controls(model: DominoModel, mode: str):
         if not model.products:
             st.info("Replay disponibile dopo l’acquisizione dei prodotti Copernicus.")
             return None, scope_ids, False
-        products = sorted(model.products, key=lambda key: product_label(model, key))
-        default = products.index(HISTORICAL_DEMO) if HISTORICAL_DEMO in products else 0
-        selected = st.selectbox("Evento e acquisizione Copernicus", products, index=default, format_func=lambda key: product_label(model, key))
-        st.caption("L’area allagata è osservata. Il guasto della cabina e il beneficio degli interventi sono simulati.")
-        if mode_key not in st.session_state:
-            st.session_state[mode_key] = historical_run(model, selected)
-        applied = st.button("Esegui simulazione", type="primary", key="run-historical")
+        kind = st.segmented_control("Storico", ["Replay cumulativo", "Singolo prodotto"], default="Replay cumulativo", key="history-kind")
+        include = st.toggle("Includi tracce di allagamento", value=False, key="include-trace",
+                            help="Spento per impostazione predefinita: le tracce restano sempre etichettate a parte.")
+        if kind == "Singolo prodotto":
+            products = sorted(model.products, key=lambda key: product_label(model, key))
+            default = products.index(HISTORICAL_DEMO) if HISTORICAL_DEMO in products else 0
+            selected = st.selectbox("Evento e acquisizione Copernicus", products, index=default, format_func=lambda key: product_label(model, key))
+            request = ("product", selected, include)
+            build = lambda: historical_run(model, selected, include_flood_trace=include)  # noqa: E731
+        else:
+            activations = sorted({key.split("-")[0] for key in model.products}, reverse=True)
+            activation = st.selectbox("Attivazione Copernicus", activations, key="replay-activation")
+            days = replay_days(model.exposure_doc, activation)
+            day = st.select_slider("Giorno del replay cumulativo", days, value=days[-2] if len(days) > 1 else days[-1],
+                                   key=f"replay-day:{activation}", format_func=lambda d: f"{d[8:10]}/{d[5:7]}/{d[:4]}")
+            request = ("replay", activation, day, include)
+            build = lambda: replay_run(model, activation, day, include_flood_trace=include)  # noqa: E731
+        st.caption("L’area allagata è osservata. Il fuori servizio delle cabine e il beneficio degli interventi sono simulati.")
+        applied = st.session_state.get(f"{mode_key}:request") != request
         if applied:
-            st.session_state[mode_key] = historical_run(model, selected)
-        run = st.session_state[mode_key]
-        if run.snapshot_id != selected:
-            st.caption(f"Scenario attivo · {product_label(model, run.snapshot_id)}")
-        return run, scope_ids, applied
+            st.session_state[mode_key] = build()
+            st.session_state[f"{mode_key}:request"] = request
+        return st.session_state[mode_key], scope_ids, applied
 
     options = sorted(names, key=names.get)
     default = options.index("039008") if "039008" in options else 0
@@ -134,7 +172,9 @@ def euro(amount) -> str:
     return f"€ {amount:,.0f}".replace(",", ".")
 
 
-def points(value: float) -> str:
+def points(value) -> str:
+    if value is None:
+        return "sconosciuta"
     return f"{value:,.2f}".replace(",", " ").replace(".", ",")
 
 
@@ -145,7 +185,9 @@ def budget_panel(model, run):
     default_budget = 1_500_000
     budget_key = f"budget:{run.mode}"
     maximum = max(10_000_000, st.session_state.get(budget_key, 0), sum(parameters.get(key, InterventionParameters()).cost_eur for key in run.unavailable))
-    amount = st.slider("Budget disponibile", 0, maximum, default_budget, step=50_000, format="€ %d", key=budget_key)
+    left, right = st.columns([3, 1])
+    amount = left.slider("Budget disponibile", 0, maximum, default_budget, step=50_000, format="€ %d", key=budget_key)
+    k_limit = right.number_input("Al massimo K interventi (0 = nessun limite)", 0, 50, 0, key=f"k-interventions:{run.mode}")
     if run.unavailable:
         with st.expander("Modifica costi ed efficacia"):
             cabin = st.selectbox("Intervento sulla cabina", sorted(run.unavailable), format_func=lambda key: asset_label(model, key), key=f"edit-action:{run.scenario_id}")
@@ -164,14 +206,18 @@ def budget_panel(model, run):
                     )
                     parameters[cabin] = overrides[cabin]
 
-    budget = optimize_budget(run.rows, int(amount), unavailable_cabins=run.unavailable, parameters=parameters)
+    budget = optimize_budget(run.rows, int(amount), unavailable_cabins=run.unavailable, parameters=parameters,
+                             max_interventions=int(k_limit) or None)
     spent, residual, selected, benefited = st.columns(4)
     spent.metric("Spesa stimata", euro(budget["spent_eur"]))
     residual.metric("Budget residuo", euro(budget["remaining_eur"]))
     selected.metric("Interventi selezionati", len(budget["selected_cabin_ids"]))
-    benefited.metric("Strutture beneficiarie", len(budget["beneficiary_structure_ids"]))
+    benefited.metric("Strutture potenzialmente beneficiarie", len(budget["beneficiary_structure_ids"]))
     st.write(f"**Indice indiretto aggregato** · Prima **{points(budget['baseline_priority'])}** · Dopo **{points(budget['residual_priority'])}** punti")
-    st.caption("Benefici parziali stimati sulla continuità del servizio. Le intersezioni con l’allagamento restano quelle dello scenario.")
+    caption = "Benefici parziali stimati sulla continuità del servizio. Le intersezioni con l’allagamento restano quelle dello scenario."
+    if k_limit:
+        caption += f" Top-{int(k_limit)} delle cabine: ottimo esatto con il vincolo «al massimo {int(k_limit)} interventi»."
+    st.caption(caption)
     if budget["interventions"]:
         with st.expander("Interventi e stime", expanded=True):
             st.dataframe([{
@@ -184,15 +230,15 @@ def budget_panel(model, run):
     return budget, {key: asdict(value) for key, value in parameters.items()}
 
 
-def show_sources(evidence: list[dict], citations: list[dict]) -> None:
+def show_sources(evidence: list[dict], citations: list[dict], key: str = "sources") -> None:
     with st.expander("Fonti e prova del calcolo"):
         labels = {item["evidence_id"]: item for item in evidence}
         if citations:
             for citation in citations:
-                names = [labels[key]["label"] for key in citation["evidence_ids"] if key in labels]
+                names = [labels[ref]["label"] for ref in citation["evidence_ids"] if ref in labels]
                 remainder = f" · altri {len(names) - 6} riferimenti nel selettore" if len(names) > 6 else ""
                 st.text(f"[{citation['number']}] " + " · ".join(names[:6]) + remainder)
-        evidence_id = st.selectbox("Apri un riferimento", list(labels), format_func=lambda key: labels[key]["label"])
+        evidence_id = st.selectbox("Apri un riferimento", list(labels), format_func=lambda ref: labels[ref]["label"], key=f"{key}:select:{hash(tuple(labels))}")
         if evidence_id:
             reference = labels[evidence_id]
             st.caption(evidence_id)
@@ -263,61 +309,232 @@ def show_cabin_connections(model, run) -> None:
         return
     with st.expander("Edifici collegati per cabina"):
         st.dataframe([{
-            "Cabina indisponibile": asset_label(model, cabin_id),
+            "Cabina ipotizzata indisponibile": asset_label(model, cabin_id),
             "Edifici": len(buildings),
-            "Collegamenti candidati": ", ".join(asset_label(model, key) for key in buildings) or "Nessun edificio candidato",
+            "Collegamenti stimati": ", ".join(asset_label(model, key) for key in buildings) or "Nessun edificio candidato",
         } for cabin_id, buildings in connections.items()], hide_index=True)
 
 
-def show_structures(model, run, budget, focus_id) -> None:
-    if not run.rows:
+def structure_table(model, rows: list[dict]) -> pd.DataFrame:
+    return pd.DataFrame([{
+        "Struttura": asset_label(model, row["structure_id"]),
+        "Priorità": row["priority"],
+        "Intervallo": f"{points(row['priority_lower'])} – {points(row['priority_upper'])}",
+        "Allagamento osservato": EXPOSURE.get(row["direct_exposure"]["state"], row["direct_exposure"]["state"]),
+        "Filtri": ", ".join(FLAG_LABELS.get(key, key) for key, value in row["flags"].items() if value) or "—",
+        "Problemi dei dati": ", ".join(row["data_issues"]) or "—",
+    } for row in rows])
+
+
+def show_lists(model, run) -> None:
+    st.subheader("Strutture coinvolte")
+    chosen = st.pills("Filtri indipendenti", list(FLAGS), format_func=FLAGS.get, selection_mode="multi", key=f"flags:{run.scenario_id}")
+    rows = [row for row in run.rows if all(row["flags"][key] for key in chosen or [])]
+    if rows:
+        st.dataframe(structure_table(model, rows), hide_index=True)
+    else:
+        st.caption("Nessuna struttura con priorità nota per i filtri scelti.")
+    with st.expander(f"Priorità sconosciuta · dati da verificare ({len(run.to_verify)})"):
+        st.caption("Mai priorità 0: una cabina candidata o la struttura stessa è fuori dalla copertura EMS, oppure mancano le candidate.")
+        if run.to_verify:
+            st.dataframe(structure_table(model, list(run.to_verify)[:500]), hide_index=True)
+    with st.expander("Top-K delle strutture"):
+        k = st.number_input("K", 1, 200, 10, key=f"top-k:{run.scenario_id}")
+        ranking = top_k_structures([*run.rows, *run.to_verify], int(k))
+        st.dataframe([{"#": item["rank"], "Struttura": asset_label(model, item["structure_id"]), "Priorità": item["priority"],
+                       "Gruppo ex aequo": item["tie_group"]} for item in ranking["items"]], hide_index=True)
+        if ranking["tie_cut"]:
+            st.warning(f"K taglia un gruppo di ex aequo: restano fuori {', '.join(ranking['tied_outside_k'][:8])}.")
+        st.caption(f"{ranking['ranked_total']} strutture con priorità nota; {len(ranking['to_verify'])} da verificare, escluse dal top-K.")
+
+
+def show_structure_card(model, run, budget, focus_id) -> None:
+    rows = {row["structure_id"]: row for row in [*run.rows, *run.to_verify]}
+    if not rows:
         return
-    scores = {row["structure_id"]: row for row in budget["structures"]}
-    with st.expander("Strutture coinvolte e collegamenti"):
-        ids = [row["structure_id"] for row in run.rows]
-        target = st.selectbox("Struttura", ids, index=ids.index(focus_id) if focus_id in ids else 0, format_func=lambda key: asset_label(model, key), key=f"structure:{run.scenario_id}:{focus_id}")
-        row = next(item for item in run.rows if item["structure_id"] == target)
-        st.write(EXPOSURE[row["direct_exposure"]["state"]])
-        score = scores[target]
-        if score["baseline_priority"] is not None:
-            st.write(f"Indice indiretto · {points(score['baseline_priority'])} → {points(score['residual_priority'])} punti")
-        st.dataframe([{
-            "Cabina candidata": asset_label(model, edge["cabin_id"]),
-            "Distanza (m)": edge["distance_m"], "Peso": f"{edge['relative_weight']:.0%}",
-            "Indisponibilità simulata": edge["assumed_unavailable"],
-        } for edge in row["candidates"]], hide_index=True)
+    st.subheader("Scheda della struttura")
+    ids = list(rows)
+    target = st.selectbox("Struttura", ids, index=ids.index(focus_id) if focus_id in ids else 0, format_func=lambda key: asset_label(model, key), key=f"structure:{run.scenario_id}:{focus_id}")
+    row = rows[target]
+    scenario = run_scenario(model, run)
+    observed, link, outage = st.columns(3)
+    with observed:
+        st.markdown("**Allagamento osservato**")
+        direct = row["direct_exposure"]
+        st.write(EXPOSURE.get(direct["state"], direct["state"]))
+        features = model.exposure_doc.get("features", {})
+        for feature_id in [*direct["flood_feature_ids"], *direct.get("trace_feature_ids", [])][:4]:
+            info = features.get(feature_id, {})
+            st.caption(f"EMS · {feature_id} · {info.get('class', '')} · {str(info.get('acquisition_at', ''))[:10]}")
+    with link:
+        st.markdown("**Collegamento elettrico stimato**")
+        if not row["candidates"]:
+            st.write("Nessuna candidata nei dati disponibili")
+        elif len(row["candidates"]) == 1:
+            st.caption("Candidata unica nei dati disponibili")
+        for edge in row["candidates"]:
+            method = "area convenzionale GSE" if str(edge.get("method", "")).startswith("gse") else "prossimità"
+            st.caption(f"{asset_label(model, edge['cabin_id'])} · {edge.get('substation_type')} · {method} · "
+                       f"{EXPOSURE.get(edge['direct_exposure']['state'])} · {UPSTREAM.get(edge['upstream_state'], edge['upstream_state'])}")
+        if row.get("cod_ac"):
+            st.caption(f"Area GSE {row['cod_ac']} · Fonte: GSE")
+    with outage:
+        st.markdown("**Fuori servizio simulato**")
+        involved = [edge for edge in row["candidates"] if edge["assumed_unavailable"]]
+        st.write(", ".join(asset_name(model, edge["cabin_id"]) for edge in involved) or "Nessuna cabina ipotizzata indisponibile")
+        isolated = [edge for edge in row["candidates"] if edge["upstream_state"] == "isolated"]
+        if isolated:
+            st.caption("Possibile dipendenza a monte: " + ", ".join(asset_name(model, edge["cabin_id"]) for edge in isolated))
+
+    st.markdown(f"**Priorità** · {points(row['priority'])} (intervallo {points(row['priority_lower'])} – {points(row['priority_upper'])})")
+    st.caption(f"{FORMULA}. Peso {row['criticality']:g} · E_dir {row['E_dir']} · E_ind {row['E_ind']} "
+               f"(min {row['E_ind_all']}, max {row['E_ind_any']}) · politica {row['policy']} · livello {row['max_depth']}")
+    if row["data_issues"]:
+        st.caption("Problemi dei dati · " + ", ".join(row["data_issues"]))
+    if row.get("aliases"):
+        st.caption("Alias OSM fusi · " + ", ".join(row["aliases"]))
+    with st.expander("Sensibilità"):
+        st.dataframe([{"Politica": POLICIES.get(item["policy"], item["policy"]), "Livello": item["max_depth"],
+                       "Tracce": "incluse" if item["include_flood_trace"] else "escluse", "Priorità": item["priority"],
+                       "Massimo": item["priority_upper"]} for item in model.sensitivity(target, scenario)], hide_index=True)
+    resources = model.energy.for_area(row.get("cod_ac")) if model.energy else []
+    with st.expander(f"CER dell’area · risorse da verificare ({len(resources)})"):
+        st.caption("Le CER non cambiano nessuna priorità.")
+        if resources:
+            st.dataframe([{"CER": item["name"], "Comune": item["municipality"], "Potenza (kW)": item["power_kw"]} for item in resources], hide_index=True)
+    if row["candidates"]:
+        cabin = st.selectbox("Simula fuori servizio di una cabina della scheda", [edge["cabin_id"] for edge in row["candidates"]],
+                             format_func=lambda key: asset_label(model, key), key=f"simulate:{run.scenario_id}:{target}")
+        if st.button("Simula fuori servizio", key=f"simulate-button:{run.scenario_id}:{target}"):
+            result = call_tool("simulate_outage", {"cabin_ids": [cabin], "limit": 50}, "gui", ToolContext(model, scenario, run, AUDIT))
+            st.write(result["summary"])
+            if result["rows"]:
+                st.dataframe(structure_table(model, result["rows"]), hide_index=True)
 
 
-def main() -> None:
-    st.set_page_config(page_title="DOMINO AI · Emilia-Romagna", layout="wide")
-    st.markdown("<style>.block-container{max-width:1120px;padding-top:2rem;padding-bottom:3rem}</style>", unsafe_allow_html=True)
-    st.title("DOMINO AI")
-    st.caption("Emilia-Romagna · Alluvioni e continuità dei servizi essenziali")
-    selected_mode = st.segmented_control("Modalità", list(MODES), default="Storico", key="scenario-mode")
-    mode = MODES[selected_mode or "Storico"]
-    try:
-        version = tuple((PROCESSED / name).stat().st_mtime_ns for name in ("ingestion_report.json", "exposure.json", "graph.json"))
-        model = load_model(DATA, version)
-    except (OSError, ValueError) as error:
-        st.error(f"Dati regionali da preparare. {error}")
-        st.code("uv run --locked finale-nazionale-ai2b-contest prepare --download\n"
-                "uv run --locked finale-nazionale-ai2b-contest exposure\n"
-                "uv run --locked finale-nazionale-ai2b-contest graph")
+def run_scenario(model, run):
+    """Lo `Scenario` del run attivo, ricostruito con la politica e il livello scelti, per sensibilità e strumenti."""
+    if run.inputs.get("replay_id"):
+        return model.scenario(None, replay=(run.inputs["activation"], run.inputs["day"]),
+                              include_flood_trace=run.inputs["include_flood_trace"])
+    if run.mode == "historical":
+        return model.scenario(run.snapshot_id, include_flood_trace=run.inputs.get("include_flood_trace", False))
+    if run.scenario is not None:
+        return run.scenario
+    from .domino import Scenario
+
+    return Scenario(None, run.unavailable, run.mode)
+
+
+def tools_tab(model, run) -> None:
+    st.subheader("Strumenti")
+    st.caption("Ogni tool del registro, con un modulo generato dal suo schema. Stesso risultato e stesso audit della via usata da Qwen.")
+    names = list(TOOLS)
+    name = st.selectbox("Tool", names, format_func=lambda key: TOOLS[key].label, key="tool-name")
+    tool = TOOLS[name]
+    st.caption(tool.description)
+    with st.form(f"tool-form:{name}"):
+        args = {}
+        for key, spec in tool.schema.items():
+            label = spec.get("label", key)
+            kind = spec["type"]
+            if kind == "enum":
+                args[key] = st.selectbox(label, spec["options"], index=spec["options"].index(spec.get("default", spec["options"][0])))
+            elif kind == "int":
+                args[key] = int(st.number_input(label, spec.get("min", 0), spec.get("max", 10**10), spec.get("default") or spec.get("min", 0)))
+            elif kind == "bool":
+                args[key] = st.checkbox(label, value=spec.get("default", False))
+            elif kind == "substation_list":
+                text = st.text_input(label, placeholder="way/363693691, way/372964137")
+                args[key] = [item.strip() for item in text.split(",") if item.strip()]
+            elif kind == "municipality_id":
+                options = model.municipalities.set_index("municipality_id")["name"].to_dict()
+                args[key] = st.selectbox(label, [None, *sorted(options, key=options.get)], format_func=lambda c: options.get(c, "Tutti"))
+            else:
+                args[key] = st.text_input(label).strip() or None
+        submitted = st.form_submit_button("Esegui")
+    if submitted:
+        try:
+            result = call_tool(name, args, "tools_panel", ToolContext(model, run_scenario(model, run), run, AUDIT))
+        except ValueError as error:
+            st.error(str(error))
+            return
+        st.success(result["summary"])
+        st.caption(f"Latenza {result['latency_ms']} ms · audit registrato")
+        if result["rows"]:
+            st.dataframe(structure_table(model, result["rows"]), hide_index=True)
+            show_sources(build_evidence(model, run.as_dict(), result["rows"]), [], key=f"tool-sources:{name}")
+        for extra in ("ranking", "budget", "resources", "score", "model"):
+            if extra in result:
+                st.json(result[extra], expanded=False)
+
+
+def model_tab(model) -> None:
+    from .flood_model.scoring import asset_scores, model_report
+
+    st.subheader("Modello ML · suscettibilità all’allagamento")
+    report = model_report(DATA)
+    if report is None:
+        st.info("Report del modello non disponibile. Esegui `finale-nazionale-ai2b-contest flood-model`.")
         return
+    gate = report["gate"]
+    summary = report["evaluation"]["summary"]
+    st.caption("Punteggio sperimentale di suscettibilità all’allagamento: non è una probabilità di allagamento né di blackout. "
+               "Non entra nella priorità e non modifica lo stato osservato.")
+    a, b, c = st.columns(3)
+    a.metric("ROC-AUC media (5 fold spaziali)", f"{summary['HGB_fm1']['mean_roc_auc']:.3f}")
+    b.metric(f"Baseline migliore · {gate['best_baseline']}", f"{summary[gate['best_baseline']]['mean_roc_auc']:.3f}")
+    c.metric("Punteggio ammesso dal gate", report["admitted_scorer"] or "nessuno")
+    st.dataframe([{"Modello": name, "ROC-AUC media": v["mean_roc_auc"], "Minimo fold": v["min_fold_roc_auc"],
+                   "PR-AUC media": v["mean_pr_auc"], "Brier": v["mean_brier"]} for name, v in summary.items()], hide_index=True)
+    with st.expander("Per fold: campioni, prevalenza, metriche e controlli contro la fuga di dati"):
+        st.dataframe([{"Fold": f["fold"], "Train": f["train_samples"], "Test": f["test_samples"], "Prevalenza test": f["test_prevalence"],
+                       **{name: v["roc_auc"] for name, v in f["scorers"].items()},
+                       "Blocchi condivisi": f["leakage_checks"]["shared_blocks"],
+                       "Distanza min train-test (m)": f["leakage_checks"]["min_train_test_distance_m"],
+                       "AUC etichette permutate": f["leakage_checks"].get("shuffled_label_auc")} for f in report["evaluation"]["folds"]], hide_index=True)
+    relative = gate["model_vs_best_baseline"]
+    st.write(f"Gate: margine medio sulla baseline migliore {relative['mean_margin']:+.3f}, fold con +0,03: "
+             f"{relative['folds_with_margin']}/5 → modello {'ammesso' if gate['model_passed'] else 'non ammesso'}.")
+    st.caption(gate["rule"])
+    scores = asset_scores(DATA)
+    if scores:
+        frame = pd.DataFrame([{"asset_id": key, **value} for key, value in scores["assets"].items()
+                              if not value["outside_training_area"] and model.records.get(key, {}).get("category") == "substation"])
+        if not frame.empty:
+            pts = model.assets.set_index("asset_id").geometry.representative_point()
+            frame["lat"] = [pts[key].y for key in frame["asset_id"]]
+            frame["lon"] = [pts[key].x for key in frame["asset_id"]]
+            frame["size"] = 20 + 200 * frame["model_score"]
+            st.map(frame, latitude="lat", longitude="lon", size="size")
+            st.caption("Cabine nell’area di addestramento; dimensione proporzionale al punteggio sperimentale del modello.")
+    if report["admitted_scorer"]:
+        if st.button("Genera scenario predittivo", key="predictive"):
+            run = predictive_run(model)
+            st.info(f"Scenario simulato: {len(run.unavailable)} cabine candidate sopra la soglia di {run.inputs['scorer']} "
+                    f"sono ipotizzate indisponibili. {len(run.rows)} strutture coinvolte.")
+            if run.rows:
+                st.dataframe(structure_table(model, list(run.rows)), hide_index=True)
+    else:
+        st.caption("Nessun punteggio ammesso: lo scenario predittivo non è disponibile.")
 
+
+def scenario_tab(model, mode) -> None:
+    model = model_options(model)
     run, scope_ids, submitted = scenario_controls(model, mode)
     if run is None:
         return
     map_slot = st.container()
-    figures = st.columns(3)
+    figures = st.columns(4)
     figures[0].metric("Cabine ipotizzate indisponibili", len(run.unavailable))
-    figures[1].metric("Strutture coinvolte indirettamente", sum(bool(row["possible_indirect_exposure"]) for row in run.rows))
-    label, state = ("Strutture con intersezione EMS", "intersected") if mode == "historical" else ("Strutture nell’area alluvionale simulata", "simulated_intersection")
+    figures[1].metric("Possibile esposizione indiretta", sum(bool(row["flags"]["indirect_possible"]) for row in run.rows))
+    label, state = ("In area allagata osservata", "flooded_area") if mode == "historical" else ("Nell’area alluvionale simulata", "simulated_intersection")
     figures[2].metric(label, sum(row["direct_exposure"]["state"] == state for row in run.rows))
+    figures[3].metric("Dati da verificare", len(run.to_verify))
     analysis_slot = st.container()
     st.divider()
     budget, parameters = budget_panel(model, run)
-    budget_signature = json.dumps([budget["budget_eur"], parameters], sort_keys=True)
+    budget_signature = json.dumps([budget["budget_eur"], budget["max_interventions"], parameters], sort_keys=True)
     focus_key = f"map-focus:{run.scenario_id}"
     focused = st.session_state.get(focus_key)
     with map_slot:
@@ -340,8 +557,8 @@ def main() -> None:
         if clicked in model.records:
             st.session_state[focus_key] = clicked
             focused = clicked
-        border = "Bordo azzurro · intersezione osservata." if mode == "historical" else "Bordo viola · intersezione con l’area simulata."
-        st.caption(f"Gli archi tratteggiati riprendono il colore della cabina di origine. {border} Anello verde · intervento finanziato.")
+        border = "Bordo azzurro · area allagata osservata." if mode == "historical" else "Bordo viola · intersezione con l’area simulata."
+        st.caption(f"Gli archi tratteggiati sono collegamenti elettrici stimati. Linea arancione · percorso AT verso monte. {border} Anello verde · intervento finanziato.")
         show_cabin_connections(model, run)
 
     evidence = build_evidence(model, run.as_dict(), list(run.rows), budget)
@@ -354,10 +571,48 @@ def main() -> None:
         st.session_state[budget_log_key] = budget_signature
     with analysis_slot:
         show_analysis(model, run, budget, evidence, budget_signature)
-    show_structures(model, run, budget, focused)
+    show_lists(model, run)
+    show_structure_card(model, run, budget, focused)
+    st.session_state["active-run"] = (model.policy, model.max_depth, run)
     with st.expander("Qualità dei dati regionali"):
-        ingest = model.report["municipalities"]
+        report = model.report
+        ingest = report["municipalities"]
         st.caption(f"Abbinamenti ISTAT–IdroGEO · {ingest['matched']}/{ingest['istat_records']}")
-        st.caption(f"Snapshot OSM · {model.report['openstreetmap']['snapshot_at']}")
-        st.download_button("Scarica report di ingestione", json.dumps(model.report, ensure_ascii=False, indent=2), "ingestion_report.json", "application/json")
-    st.caption("Fonti · ISTAT, ISPRA IdroGEO, © OpenStreetMap contributors, Copernicus EMS © 2023 European Union")
+        st.caption(f"Snapshot OSM · {report['openstreetmap']['snapshot_at']}")
+        if "deduplication" in report:
+            st.caption(f"Deduplicazione · {report['deduplication']['merged_records']} elementi fusi, "
+                       f"{len(report['deduplication']['possible_duplicates'])} possibili duplicati, "
+                       f"{len(report['deduplication']['category_conflicts'])} nomi in conflitto con la categoria")
+        if "gse_areas" in report:
+            st.caption(f"Aree convenzionali GSE · {report['gse_areas']['areas']} ({report['gse_areas']['scope']}) · Fonte: GSE")
+        st.download_button("Scarica report di ingestione", json.dumps(report, ensure_ascii=False, indent=2), "ingestion_report.json", "application/json")
+
+
+def main() -> None:
+    st.set_page_config(page_title="DOMINO AI · Emilia-Romagna", layout="wide")
+    st.markdown("<style>.block-container{max-width:1120px;padding-top:2rem;padding-bottom:3rem}</style>", unsafe_allow_html=True)
+    st.title("DOMINO AI")
+    st.caption("Emilia-Romagna · Alluvioni e continuità dei servizi essenziali")
+    try:
+        version = tuple((PROCESSED / name).stat().st_mtime_ns for name in ("ingestion_report.json", "exposure.json", "graph.json"))
+        model = load_model(DATA, version)
+    except (OSError, ValueError) as error:
+        st.error(f"Dati regionali da preparare. {error}")
+        st.code("uv run --locked finale-nazionale-ai2b-contest prepare --download\n"
+                "uv run --locked finale-nazionale-ai2b-contest exposure\n"
+                "uv run --locked finale-nazionale-ai2b-contest graph")
+        return
+    scenario_view, tools_view, model_view = st.tabs(["Scenario", "Strumenti", "Modello"])
+    with scenario_view:
+        selected_mode = st.segmented_control("Modalità", list(MODES), default="Storico", key="scenario-mode")
+        scenario_tab(model, MODES[selected_mode or "Storico"])
+    with tools_view:
+        active = st.session_state.get("active-run")
+        if active is None:
+            st.info("Apri prima uno scenario.")
+        else:
+            policy, depth, run = active
+            tools_tab(model.with_options(policy=policy, max_depth=depth), run)
+    with model_view:
+        model_tab(model)
+    st.caption("Fonti · ISTAT, ISPRA IdroGEO e consumo di suolo, GSE, © OpenStreetMap contributors, Copernicus EMS © 2023 European Union, Copernicus DEM GLO-30")

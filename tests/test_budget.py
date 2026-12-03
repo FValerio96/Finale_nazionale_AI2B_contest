@@ -3,7 +3,7 @@ import unittest
 from finale_nazionale_ai2b_contest.budget import InterventionParameters, optimize_budget
 
 
-def structure(structure_id, criticality, candidates, direct_state="intersected"):
+def structure(structure_id, criticality, candidates, direct_state="flooded_area"):
     edges = [
         {"cabin_id": cabin_id, "relative_weight": weight, "assumed_unavailable": unavailable}
         for cabin_id, weight, unavailable in candidates

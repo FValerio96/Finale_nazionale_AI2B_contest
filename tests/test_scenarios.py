@@ -77,3 +77,52 @@ class ScenarioTests(unittest.TestCase):
         self.assertEqual(run.inputs["seed"], 13)
         with self.assertRaises(ValueError):
             hypothetical_run(model, province_id="037", count=11, seed=13)
+
+
+class ReplayTests(unittest.TestCase):
+    """D4: due prodotti di giorni diversi; interruttore delle tracce."""
+
+    def document(self):
+        return {
+            "snapshots": {
+                "EMSR664-1-v1": {"flood_intersections": {"cabin": ["EMSR664-1-v1:0"]}, "trace_intersections": {},
+                                 "assessed_coverage": {"cabin": [1], "school": [1], "cabin2": [1]}},
+                "EMSR664-2-v1": {"flood_intersections": {"school": ["EMSR664-2-v1:0"]},
+                                 "trace_intersections": {"cabin2": ["EMSR664-2-v1:1"]},
+                                 "assessed_coverage": {"school": [1], "cabin2": [1]}},
+            },
+            "features": {
+                "EMSR664-1-v1:0": {"snapshot_id": "EMSR664-1-v1", "class": "flooded_area", "acquisition_at": "2023-05-18T10:00:00Z"},
+                "EMSR664-2-v1:0": {"snapshot_id": "EMSR664-2-v1", "class": "flooded_area", "acquisition_at": "2023-05-21T10:00:00Z"},
+                "EMSR664-2-v1:1": {"snapshot_id": "EMSR664-2-v1", "class": "flood_trace", "acquisition_at": "2023-05-21T10:00:00Z"},
+            },
+            "coverage_sources": {"EMSR664-1-v1": {"1": "2023-05-18T10:00:00Z"}, "EMSR664-2-v1": {"1": "2023-05-21T10:00:00Z"}},
+        }
+
+    def test_cumulative_days_and_trace_switch(self):
+        from finale_nazionale_ai2b_contest.exposure import direct_exposure, replay_days, replay_exposure
+        from helpers import synthetic_model
+
+        document = self.document()
+        self.assertEqual(replay_days(document, "EMSR664"), ["2023-05-18", "2023-05-21"])
+        first = replay_exposure(document, "EMSR664", "2023-05-18")
+        second = replay_exposure(document, "EMSR664", "2023-05-21")
+        self.assertEqual(direct_exposure("school", first)["state"], "not_detected")
+        self.assertEqual(direct_exposure("school", second)["state"], "flooded_area")
+        self.assertEqual(direct_exposure("cabin", second)["state"], "flooded_area")  # resta dal primo giorno
+        self.assertEqual(direct_exposure("cabin2", second)["state"], "flood_trace")
+        self.assertEqual(direct_exposure("school", replay_exposure(document, "EMSR659", "2023-05-21"))["state"], "unknown")
+
+        records = {"cabin": {"category": "substation", "substation_type": "primaria"},
+                   "cabin2": {"category": "substation", "substation_type": "primaria"},
+                   "school": {"category": "school"}, "kinder": {"category": "school"}}
+        model = synthetic_model(records, [("cabin", "school"), ("cabin2", "kinder")])
+        model.exposure_doc = document
+        model.exposure = document["snapshots"]
+        off = model.scenario(None, replay=("EMSR664", "2023-05-21"))
+        on = model.scenario(None, replay=("EMSR664", "2023-05-21"), include_flood_trace=True)
+        self.assertEqual(off.unavailable, {"cabin"})
+        self.assertEqual(on.unavailable, {"cabin", "cabin2"})
+        self.assertEqual(model.explain_chain("kinder", off)["E_ind"], 0)
+        self.assertEqual(model.explain_chain("kinder", on)["priority"], 60)
+        self.assertEqual(model.scenario(None, replay=("EMSR664", "2023-05-18")).unavailable, {"cabin"})

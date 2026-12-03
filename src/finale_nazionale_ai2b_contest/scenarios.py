@@ -1,5 +1,5 @@
 import json
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from hashlib import sha256
 from math import isfinite
 from random import Random
@@ -8,10 +8,10 @@ import geopandas as gpd
 from shapely.geometry import Point, mapping
 
 from .domino import CRITICALITY, SCORE_VERSION, DominoModel, Scenario
-from .exposure import direct_exposure
+from .exposure import direct_exposure, replay_days
 
 HISTORICAL_DEMO = "EMSR664-104-v1"
-SCENARIO_VERSION = "scenarios-v1"
+SCENARIO_VERSION = "scenarios-v2"
 DEMO_THRESHOLDS = {"demo:cabin:A": 100, "demo:cabin:B": 150, "demo:cabin:C": 70}
 DEMO_COSTS = {"demo:cabin:A": 2_000_000, "demo:cabin:B": 3_000_000, "demo:cabin:C": 1_000_000}
 DEMO_NODES = {
@@ -41,6 +41,8 @@ class ScenarioRun:
     unavailable: frozenset[str]
     rows: tuple[dict, ...]
     inputs: dict
+    to_verify: tuple[dict, ...] = ()
+    scenario: Scenario | None = field(default=None, compare=False, repr=False)
 
     def as_dict(self) -> dict:
         return {
@@ -52,15 +54,40 @@ class ScenarioRun:
         }
 
 
-def historical_run(model: DominoModel, snapshot_id: str = HISTORICAL_DEMO, *, cabins: list[str] | None = None) -> ScenarioRun:
-    scenario = model.scenario(snapshot_id, cabins)
-    inputs = {
-        "selection": "ems_intersections" if cabins is None else "manual",
+def model_inputs(model: DominoModel) -> dict:
+    return {
         "data_sha256": model.report["output"]["sha256"],
         "graph_version": model.graph.graph["version"],
+        "policy": getattr(model, "policy", None),
+        "max_depth": getattr(model, "max_depth", None),
         "score_version": SCORE_VERSION,
     }
-    return create_run("historical", scenario, model.structures_at_risk(None, scenario), inputs)
+
+
+def historical_run(model: DominoModel, snapshot_id: str = HISTORICAL_DEMO, *, cabins: list[str] | None = None,
+                   include_flood_trace: bool = False) -> ScenarioRun:
+    scenario = model.scenario(snapshot_id, cabins, include_flood_trace=include_flood_trace)
+    inputs = {
+        "selection": "ems_intersections" if cabins is None else "manual",
+        "include_flood_trace": include_flood_trace,
+        **model_inputs(model),
+    }
+    to_verify = model.structures_to_verify(None, scenario, model.scenario_scope(scenario)) if cabins is None else []
+    return create_run("historical", scenario, model.structures_at_risk(None, scenario), inputs, to_verify)
+
+
+def replay_run(model: DominoModel, activation: str, day: str, include_flood_trace: bool = False) -> ScenarioRun:
+    """Replay cumulativo: lo stato al giorno `day` usa tutti i prodotti dell'attivazione acquisiti fino a quel giorno (§3.6)."""
+    days = replay_days(model.exposure_doc, activation)
+    if day not in days:
+        raise ValueError(f"Giorno non disponibile per {activation}: {day}. Giorni con acquisizioni: {', '.join(days)}")
+    scenario = model.scenario(None, replay=(activation, day), include_flood_trace=include_flood_trace)
+    inputs = {
+        "selection": "cumulative_replay", "replay_id": f"replay:{activation}:{day}", "activation": activation,
+        "day": day, "include_flood_trace": include_flood_trace, **model_inputs(model),
+    }
+    to_verify = model.structures_to_verify(None, scenario, model.scenario_scope(scenario))
+    return create_run("replay", scenario, model.structures_at_risk(None, scenario), inputs, to_verify)
 
 
 def hypothetical_run(
@@ -71,9 +98,7 @@ def hypothetical_run(
         "selection": "seeded_sample" if count is not None else "manual",
         "province_id": province_id,
         "municipality_id": municipality_id,
-        "data_sha256": model.report["output"]["sha256"],
-        "graph_version": model.graph.graph["version"],
-        "score_version": SCORE_VERSION,
+        **model_inputs(model),
     }
     if count is not None:
         if cabins is not None or not isinstance(seed, int):
@@ -118,10 +143,25 @@ def flood_what_if_run(
     inputs = {
         "hazard": "flood", "selection": "hypothetical_radius", "municipality_id": municipality_id,
         "municipality_name": municipality["name"], "radius_km": radius_km, "center_lon_lat": [origin.x, origin.y],
-        "footprint_geojson": mapping(footprint), "data_sha256": model.report["output"]["sha256"],
-        "graph_version": model.graph.graph["version"], "score_version": SCORE_VERSION,
+        "footprint_geojson": mapping(footprint), **model_inputs(model),
     }
     return create_run("what_if", scenario, model.structures_at_risk(None, scenario), inputs)
+
+
+def predictive_run(model: DominoModel) -> ScenarioRun:
+    """Scenario predittivo (M5): cabine candidate con punteggio ammesso sopra la soglia, ipotizzate indisponibili.
+
+    Esiste solo se il gate ha ammesso un punteggio; è sempre etichettato come simulato.
+    """
+    from .flood_model.scoring import predictive_cabins
+
+    cabins, details = predictive_cabins(model.data_dir, model)
+    if not details.get("available"):
+        raise ValueError("Nessun punteggio ammesso dal gate: lo scenario predittivo non è disponibile.")
+    scenario = Scenario(None, frozenset(cabins), "predictive")
+    inputs = {"selection": "flood_susceptibility_threshold", "label": "simulato", **details,
+              "evidence": "rule:flood_model_fm1", **model_inputs(model)}
+    return create_run("predictive", scenario, model.structures_at_risk(None, scenario), inputs)
 
 
 def rain_run(rain_mm: int = 170) -> ScenarioRun:
@@ -170,8 +210,8 @@ def rain_run(rain_mm: int = 170) -> ScenarioRun:
     return create_run("synthetic", Scenario(None, unavailable, "synthetic"), rows, inputs)
 
 
-def create_run(mode: str, scenario: Scenario, rows: list[dict], inputs: dict) -> ScenarioRun:
+def create_run(mode: str, scenario: Scenario, rows: list[dict], inputs: dict, to_verify: list[dict] = ()) -> ScenarioRun:
     inputs = {**inputs, "scenario_version": SCENARIO_VERSION}
     signature = json.dumps([mode, scenario.snapshot_id, sorted(scenario.unavailable), inputs], sort_keys=True)
     run_id = f"{mode}-{sha256(signature.encode()).hexdigest()[:16]}"
-    return ScenarioRun(run_id, mode, scenario.snapshot_id, scenario.unavailable, tuple(rows), inputs)
+    return ScenarioRun(run_id, mode, scenario.snapshot_id, scenario.unavailable, tuple(rows), inputs, tuple(to_verify), scenario)

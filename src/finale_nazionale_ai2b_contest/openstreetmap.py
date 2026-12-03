@@ -9,6 +9,81 @@ import shapely
 
 OSM_URL = "https://download.openstreetmap.fr/extracts/europe/italy/emilia_romagna-latest.osm.pbf"
 CATEGORIES = ("substation", "hospital", "nursing_home", "school")
+SUBSTATION_TYPES = {
+    "distribution": "primaria",
+    "transmission": "trasmissione",
+    "minor_distribution": "secondaria",
+}
+POWER_LINES = ("line", "minor_line", "cable")
+
+
+def substation_type(tags: dict) -> str | None:
+    """Tipo della sottostazione dal tag `substation` (guida §3.3)."""
+    if tags.get("power") != "substation":
+        return None
+    value = (tags.get("substation") or "").strip().casefold()
+    if value in ("", "yes"):
+        return "senza_tipo"
+    return SUBSTATION_TYPES.get(value, "altro")
+
+
+def parse_voltages(value: str | None) -> list[int]:
+    voltages = []
+    for part in (value or "").replace(",", ";").split(";"):
+        part = part.strip().lower().removesuffix("v").strip()
+        if part.endswith("k"):
+            part = part[:-1]
+            multiplier = 1000
+        else:
+            multiplier = 1
+        try:
+            voltages.append(int(float(part) * multiplier))
+        except ValueError:
+            continue
+    return sorted(set(voltages), reverse=True)
+
+
+def read_power_lines(path: Path) -> tuple[gpd.GeoDataFrame, dict]:
+    """Linee `power=line|minor_line|cable` dallo stesso estratto, con i nodi OSM dei vertici (D7)."""
+    tag_filter = osmium.filter.TagFilter(*(("power", kind) for kind in POWER_LINES))
+    reader = (
+        osmium.FileProcessor(str(path), osmium.osm.NODE | osmium.osm.WAY)
+        .with_locations()
+        .with_filter(osmium.filter.EntityFilter(osmium.osm.WAY))
+        .with_filter(tag_filter)
+    )
+    rows = []
+    invalid = 0
+    for way in reader:
+        try:
+            coordinates = [(node.lon, node.lat) for node in way.nodes]
+            refs = [node.ref for node in way.nodes]
+        except osmium.InvalidLocationError:
+            invalid += 1
+            continue
+        if len(coordinates) < 2:
+            invalid += 1
+            continue
+        voltages = parse_voltages(way.tags.get("voltage"))
+        rows.append({
+            "line_id": f"way/{way.id}",
+            "power": way.tags.get("power"),
+            "voltage": way.tags.get("voltage"),
+            "max_voltage_v": voltages[0] if voltages else None,
+            "operator": way.tags.get("operator"),
+            "name": way.tags.get("name"),
+            "node_refs": json.dumps(refs),
+            "geometry": shapely.LineString(coordinates),
+        })
+    frame = gpd.GeoDataFrame(rows, geometry="geometry", crs="EPSG:4326")
+    known = frame["max_voltage_v"].notna()
+    return frame, {
+        "records": len(frame),
+        "by_power": frame["power"].value_counts().to_dict(),
+        "without_voltage": int((~known).sum()),
+        "at_least_132kv": int((frame["max_voltage_v"].fillna(0) >= 132_000).sum()),
+        "invalid_geometry": invalid,
+    }
 
 
 def asset_category(tags: osmium.osm.TagList) -> str | None:
@@ -63,6 +138,9 @@ def read_osm_assets(path: Path, municipalities: gpd.GeoDataFrame) -> tuple[gpd.G
             "osm_type": osm_type,
             "osm_id": source_id,
             "category": asset_category(element.tags),
+            "substation_type": substation_type(dict(element.tags)),
+            "voltage": element.tags.get("voltage"),
+            "operator": element.tags.get("operator"),
             "name": element.tags.get("name"),
             "tags": json.dumps(dict(element.tags), ensure_ascii=False, sort_keys=True),
             "geometry_repaired": not geometry.is_valid,

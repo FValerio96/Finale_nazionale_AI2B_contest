@@ -1,0 +1,30 @@
+# Parametri di DOMINO AI letti con tomllib (guida §3, appendice A).
+# Modificare qui, non nel codice; ogni output riporta la versione delle regole.
+
+[criticality]            # A16 · pesi del codice di Emanuele
+hospital = 1.0
+nursing_home = 0.9
+school = 0.6
+
+[candidates]             # §3.4 · collegamento elettrico stimato
+default_policy = "gse_rule_v1"
+eligible_types = ["primaria", "senza_tipo"]   # A8
+proximity_max_distance_m = 5000
+proximity_max_candidates = 3
+
+[upstream]               # A19, A20, A21 · livello 2
+max_depth = 2
+min_line_voltage_v = 132000
+snap_distance_m = 50
+isolated_contribution = 0.5
+unknown_upper_contribution = 0.5
+source_types = ["trasmissione"]
+excluded_sources = []    # decisione aperta C: es. "way/403816504" (Tampieri Energie) dopo il report di D7
+
+[dedup]                  # A9
+same_name_m = 50
+untyped_to_primary_m = 25
+possible_duplicate_m = 50
+
+[replay]                 # A5
+include_flood_trace = false

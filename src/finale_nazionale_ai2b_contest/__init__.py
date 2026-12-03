@@ -11,6 +11,11 @@ def main() -> None:
     exposure.add_argument("--data-dir", type=Path, default=Path("data"))
     graph = commands.add_parser("graph", help="Calcola le dipendenze elettriche candidate")
     graph.add_argument("--data-dir", type=Path, default=Path("data"))
+    flood = commands.add_parser("flood-model", help="Addestra e valuta il modello di suscettibilità (M1–M4)")
+    flood.add_argument("--data-dir", type=Path, default=Path("data"))
+    flood.add_argument("--samples", type=int, default=40_000, help="Punti campionati nella copertura EMS")
+    flood.add_argument("--seed", type=int, default=20230516)
+    flood.add_argument("--download", action="store_true", help="Scarica le tile DEM mancanti")
     model = commands.add_parser("prepare-model", help="Scarica una volta i pesi pubblici Qwen per l’inferenza offline")
     model.add_argument("--data-dir", type=Path, default=Path("data"))
     benchmark = commands.add_parser("benchmark", help="Misura la generazione CPU e stima il costo operativo")
@@ -32,6 +37,10 @@ def main() -> None:
             from .domino import prepare_graph
 
             output = prepare_graph(args.data_dir)
+        elif args.command == "flood-model":
+            from .flood_model.train import run as train_flood_model
+
+            output = train_flood_model(args.data_dir, samples=args.samples, seed=args.seed, download=args.download)
         elif args.command == "prepare-model":
             from huggingface_hub import snapshot_download
 

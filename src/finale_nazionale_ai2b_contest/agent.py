@@ -25,7 +25,7 @@ def ask(
     ids = list(dict.fromkeys(match.casefold() for match in ASSET_ID.findall(question)))
     query = {"municipality_id": municipality_id, "province_id": province_id, "structure_id": structure_id, "asset_ids": ids}
     try:
-        rows, summary = run_tool(tool, model, scenario, query, question)
+        rows, summary = run_tool(tool, model, scenario, query, question, audit_path=audit_path)
     except ValueError as error:
         rows, summary = [], str(error)
     run = {
@@ -35,6 +35,10 @@ def ask(
         "unavailable": ids if tool == "simulate_outage" and ids else sorted(scenario.unavailable),
         "parameters": query,
     }
+    if scenario.replay is not None and tool != "simulate_outage":
+        activation, day = scenario.replay
+        run["parameters"] = {**query, "replay_id": f"replay:{activation}:{day}", "activation": activation, "day": day,
+                             "include_flood_trace": scenario.include_flood_trace}
     if tool is not None and rows:
         result = analyze(model, run, rows, None, question=question, generate=generate)
     else:
@@ -129,12 +133,21 @@ def retrieve_facts(scenario: dict, rows: list[dict], budget: dict | None, eviden
             budget_id, *interventions, *(ref for ref in source_ids if ref.startswith("rule:")),
         )
     snapshot = scenario.get("snapshot_id")
+    replay_id = scenario.get("parameters", {}).get("replay_id")
+    direct_ids = {row["structure_id"] for row in rows if row["direct_exposure"]["state"] == "flooded_area"}
     if snapshot and (product := references.get(f"ems:{snapshot}")):
-        direct = len({row["structure_id"] for row in rows if row["direct_exposure"]["state"] == "intersected"})
+        dates = sorted({item["acquisition_at"][:10] for item in product["details"].get("post_event_sources", []) if item.get("acquisition_at")})
         add(
-            f"L’allagamento mappato da Copernicus nell’area {product['details']['aoi_name']} "
-            f"interseca {direct} strutture nello scenario.",
+            f"Nell’area {product['details']['aoi_name']}, {len(direct_ids)} strutture risultano in area allagata osservata "
+            f"(Copernicus EMS, {snapshot}, {' / '.join(dates)}).",
             f"ems:{snapshot}", *(key for key in references if key.startswith("ems-feature:")), essential=True,
+        )
+    elif replay_id and replay_id in references:
+        params = scenario["parameters"]
+        add(
+            f"Il replay cumulativo di {params['activation']} al {params['day']} usa i prodotti acquisiti fino a quel giorno: "
+            f"{len(direct_ids)} strutture risultano in area allagata osservata.",
+            replay_id, *(key for key in references if key.startswith("ems:") or key.startswith("ems-feature:")), essential=True,
         )
     elif scenario["parameters"].get("hazard") == "flood":
         params = scenario["parameters"]
@@ -169,12 +182,28 @@ def retrieve_facts(scenario: dict, rows: list[dict], budget: dict | None, eviden
         if row.get("priority") is None:
             continue
         add(
-            f"La struttura {row.get('name') or structure_id} ha un indice di priorità indiretta di "
+            f"La struttura {row.get('name') or structure_id} ha una priorità di "
             f"{number(row['priority'])} punti nello scenario.",
             f"osm:{structure_id}", f"hypothesis:network:{structure_id}", f"istat:{municipality}", run_ref,
             *(ref for ref in source_ids if ref.startswith("rule:")),
             *(f"osm:{edge['cabin_id']}" for edge in row.get("candidates", [])),
             *(f"edge:{edge['cabin_id']}:{structure_id}" for edge in row.get("candidates", [])),
+            *([f"gse:{row['cod_ac']}"] if row.get("cod_ac") else []),
+        )
+        isolated = [edge for edge in row.get("candidates", []) if edge.get("upstream_state") == "isolated"]
+        if isolated and len(facts) < 10:
+            edge = isolated[0]
+            add(
+                f"Per {row.get('name') or structure_id} c’è una possibile dipendenza a monte: la cabina candidata "
+                f"{edge.get('name') or edge['cabin_id']} risulta isolata nella rete AT ricostruita da OSM.",
+                "rule:upstream_isolation_v1", f"osm:{edge['cabin_id']}", f"edge:{edge['cabin_id']}:{structure_id}",
+            )
+    if re.search(r"modell|suscettibil|\bml\b|machine", question, re.IGNORECASE) and (model_ref := references.get("rule:flood_model_fm1")):
+        details = model_ref["details"]
+        add(
+            f"Il modello sperimentale di suscettibilità ha una ROC-AUC media di {number(details['mean_roc_auc'])} sui blocchi "
+            f"tenuti fuori; il punteggio non entra nella priorità.",
+            "rule:flood_model_fm1",
         )
     return facts
 
@@ -226,29 +255,35 @@ def write_audit(path: Path, event: str, *, scenario: dict, evidence: list[dict],
         audit.write(line)
 
 
-def run_tool(tool: str | None, model: DominoModel, scenario: Scenario, query: dict, question: str) -> tuple[list[dict], str]:
+def run_tool(tool: str | None, model: DominoModel, scenario: Scenario, query: dict, question: str, *,
+             audit_path: Path | None = None, run=None) -> tuple[list[dict], str]:
+    """Instradamento di Qwen: gli argomenti vengono dalla domanda, l'esecuzione dal registro unico (`tools.py`)."""
+    from .tools import ToolContext, call_tool
+
+    context = ToolContext(model, scenario, run, audit_path)
     ids = query["asset_ids"]
     if tool == "structures_at_risk":
         area = resolve_municipality(question, model, query["municipality_id"])
         query["municipality_id"] = area
-        rows = model.structures_at_risk(area, scenario)
-        if area is None and query["province_id"]:
-            rows = [row for row in rows if model.records[row["structure_id"]]["province_id"] == query["province_id"]]
-        if re.search(r"\b(?:sanitari[eo]|ospedal\w*|rsa)\b", question, re.IGNORECASE):
-            rows = [row for row in rows if row["category"] in HEALTHCARE]
-        return rows[:10], f"{len(rows)} strutture emergono nello scenario con i dati disponibili. Fino a 10 risultati mostrati."
+        healthcare = bool(re.search(r"\b(?:sanitari[eo]|ospedal\w*|rsa)\b", question, re.IGNORECASE))
+        result = call_tool("structures_at_risk", {
+            "municipality_id": area, "province_id": query["province_id"] if area is None else None,
+            "healthcare_only": healthcare, "limit": 10,
+        }, "qwen", context)
+        return result["rows"], result["summary"]
     if tool == "explain_chain":
         target = ids[0] if ids else query["structure_id"]
         if not target:
             return [], "Seleziona una struttura dal pannello oppure indica il suo ID OSM."
         query["structure_id"] = target
-        return [model.explain_chain(target, scenario)], "Catena e fonti per la struttura richiesta."
+        result = call_tool("explain_chain", {"structure_id": target}, "qwen", context)
+        return result["rows"], result["summary"]
     if tool == "simulate_outage":
         cabins = ids or sorted(scenario.unavailable)
         if not cabins:
             return [], "Seleziona almeno una cabina oppure indica gli ID OSM delle cabine da simulare."
-        rows = model.simulate_outage(cabins, scenario.snapshot_id)
-        return rows[:10], f"La simulazione coinvolge {len(rows)} strutture candidate. Fino a 10 risultati mostrati."
+        result = call_tool("simulate_outage", {"cabin_ids": cabins, "limit": 10}, "qwen", context)
+        return result["rows"], result["summary"]
     return [], "Puoi chiedere le priorità nello scenario, la catena di una struttura o la simulazione di una cabina."
 
 
