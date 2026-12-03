@@ -1,0 +1,129 @@
+{
+  "scope": "Ottimizzazione, recupero evidenze e generazione Qwen BF16 su CPU. Rendering e rete esclusi.",
+  "data_load_ms": 342.49,
+  "complete": true,
+  "engine_only": {
+    "repeats": 3,
+    "scope": "Solo motore deterministico, dati caricati, senza generazione.",
+    "median_ms": {
+      "replay_run": 921.38,
+      "historical_run": 710.95,
+      "top_k_structures": 0.17,
+      "top_k_substations_impact": 492.15,
+      "optimize_budget": 2.54
+    },
+    "max_ms": {
+      "replay_run": 1036.76,
+      "historical_run": 822.67,
+      "top_k_structures": 0.18,
+      "top_k_substations_impact": 493.12,
+      "optimize_budget": 2.97
+    }
+  },
+  "cold": {
+    "status": "generated",
+    "model": "Qwen/Qwen2.5-1.5B-Instruct",
+    "model_revision": "989aa7980e4cf806f80c7fef2b1adb7bc71aa306",
+    "input_tokens": 526,
+    "output_tokens": 46,
+    "load_ms": 3412.53,
+    "generation_ms": 34334.95,
+    "mode": "historical",
+    "engine_ms": 3.45,
+    "latency_ms": 38901.1
+  },
+  "warm_trials": [
+    {
+      "status": "generated",
+      "model": "Qwen/Qwen2.5-1.5B-Instruct",
+      "model_revision": "989aa7980e4cf806f80c7fef2b1adb7bc71aa306",
+      "input_tokens": 526,
+      "output_tokens": 46,
+      "load_ms": 0.0,
+      "generation_ms": 33073.78,
+      "mode": "historical",
+      "engine_ms": 5.77,
+      "latency_ms": 33092.92
+    },
+    {
+      "status": "generated",
+      "model": "Qwen/Qwen2.5-1.5B-Instruct",
+      "model_revision": "989aa7980e4cf806f80c7fef2b1adb7bc71aa306",
+      "input_tokens": 504,
+      "output_tokens": 30,
+      "load_ms": 0.0,
+      "generation_ms": 28722.7,
+      "mode": "what_if",
+      "engine_ms": 11.99,
+      "latency_ms": 28753.28
+    },
+    {
+      "status": "generated",
+      "model": "Qwen/Qwen2.5-1.5B-Instruct",
+      "model_revision": "989aa7980e4cf806f80c7fef2b1adb7bc71aa306",
+      "input_tokens": 504,
+      "output_tokens": 30,
+      "load_ms": 0.0,
+      "generation_ms": 29791.24,
+      "mode": "what_if",
+      "engine_ms": 0.56,
+      "latency_ms": 29803.52
+    },
+    {
+      "status": "generated",
+      "model": "Qwen/Qwen2.5-1.5B-Instruct",
+      "model_revision": "989aa7980e4cf806f80c7fef2b1adb7bc71aa306",
+      "input_tokens": 526,
+      "output_tokens": 46,
+      "load_ms": 0.0,
+      "generation_ms": 30753.12,
+      "mode": "historical",
+      "engine_ms": 4.5,
+      "latency_ms": 30767.73
+    },
+    {
+      "status": "generated",
+      "model": "Qwen/Qwen2.5-1.5B-Instruct",
+      "model_revision": "989aa7980e4cf806f80c7fef2b1adb7bc71aa306",
+      "input_tokens": 504,
+      "output_tokens": 30,
+      "load_ms": 0.0,
+      "generation_ms": 27675.93,
+      "mode": "what_if",
+      "engine_ms": 4.01,
+      "latency_ms": 27690.88
+    },
+    {
+      "status": "generated",
+      "model": "Qwen/Qwen2.5-1.5B-Instruct",
+      "model_revision": "989aa7980e4cf806f80c7fef2b1adb7bc71aa306",
+      "input_tokens": 504,
+      "output_tokens": 30,
+      "load_ms": 0.0,
+      "generation_ms": 27280.67,
+      "mode": "what_if",
+      "engine_ms": 0.36,
+      "latency_ms": 27291.74
+    }
+  ],
+  "warm_summary": {
+    "requests": 6,
+    "mean_ms": 29566.68,
+    "median_ms": 29278.4,
+    "p95_ms": 32511.62,
+    "input_tokens_mean": 511.3,
+    "output_tokens_mean": 35.3,
+    "generation_mean_ms": 29549.57,
+    "engine_mean_ms": 4.53
+  },
+  "cost_projection": {
+    "is_estimate": true,
+    "requests_per_day": 10000,
+    "assumed_utilization": 0.7,
+    "assumed_eur_per_cpu_replica_hour": 0.1,
+    "serial_cpu_replicas": 5,
+    "estimated_daily_eur": 12.0,
+    "estimated_30_day_eur": 360.0,
+    "basis": "Repliche con prestazioni comparabili alla macchina di test, attive 24 ore al giorno. Tariffa ipotizzata."
+  }
+}

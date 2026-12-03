@@ -1,0 +1,678 @@
+{
+  "version": "fm1",
+  "kind": "report",
+  "created_at": "2026-12-03T13:30:42.030431+00:00",
+  "task": "Classificatore di suscettibilità all'allagamento (punteggio sperimentale, non probabilità)",
+  "labels": "1 = Flooded area in un prodotto EMS; 0 = copertura valutabile senza allagamento; solo Flood trace = esclusi",
+  "validation": {
+    "block_m": 10000,
+    "folds": 5,
+    "splitter": "GroupKFold",
+    "margin_m": 1000,
+    "crs": "EPSG:32632"
+  },
+  "features": [
+    "elevation_m",
+    "slope_deg",
+    "dist_waterway_m",
+    "rel_height_m",
+    "idrogeo_p3_pct",
+    "idrogeo_p2_pct",
+    "idrogeo_p1_pct",
+    "soil_consumed_2022_pct"
+  ],
+  "models": {
+    "HGB_fm1": {
+      "estimator": "HistGradientBoostingClassifier(early_stopping=False, l2_regularization=1.0,\n                               learning_rate=0.05, max_iter=200,\n                               random_state=0)"
+    },
+    "B0a_distanza_corso_acqua": {
+      "kind": "rule",
+      "feature": "dist_waterway_m",
+      "sign": -1
+    },
+    "B0b_quota_relativa": {
+      "kind": "rule",
+      "feature": "rel_height_m",
+      "sign": -1
+    },
+    "B1_logistica_quota_distanza": {
+      "kind": "logistic",
+      "features": [
+        "elevation_m",
+        "dist_waterway_m"
+      ]
+    },
+    "B2_logistica_idrogeo": {
+      "kind": "logistic",
+      "features": [
+        "idrogeo_p3_pct",
+        "idrogeo_p2_pct",
+        "idrogeo_p1_pct"
+      ]
+    }
+  },
+  "sampling": {
+    "requested_points": 40000,
+    "seed": 20230516,
+    "domain_km2": 3609.1,
+    "domain": "unione del layer ems_coverage (copertura valutabile al netto delle zone non analizzate)",
+    "positives_flooded_area": 2831,
+    "negatives_covered_not_flooded": 36146,
+    "excluded_flood_trace_only": 1023,
+    "missing_features": {
+      "elevation_m": 0,
+      "slope_deg": 0,
+      "dist_waterway_m": 0,
+      "rel_height_m": 0,
+      "idrogeo_p3_pct": 0,
+      "idrogeo_p2_pct": 0,
+      "idrogeo_p1_pct": 0,
+      "soil_consumed_2022_pct": 0
+    },
+    "activations": {
+      "EMSR659": {
+        "coverage_km2": 647.7
+      },
+      "EMSR664": {
+        "coverage_km2": 3207.9
+      }
+    },
+    "geopackage_sha256": "5eaff7b44283235eaf04c6e3ff9ec9c71e213bb141c14ca79a38ca35262280e9"
+  },
+  "inputs": {
+    "dem": {
+      "product": "Copernicus DEM GLO-30 (DSM)",
+      "tiles": [
+        {
+          "tile": "Copernicus_DSM_COG_10_N43_00_E009_00_DEM",
+          "url": "https://copernicus-dem-30m.s3.amazonaws.com/Copernicus_DSM_COG_10_N43_00_E009_00_DEM/Copernicus_DSM_COG_10_N43_00_E009_00_DEM.tif",
+          "status": "available",
+          "file": "raw/emilia-romagna/dem/Copernicus_DSM_COG_10_N43_00_E009_00_DEM.tif",
+          "sha256": "b8d9ccd6979e6d53c22a5ad1daba15912ab9bce8a3c3a1b6bea05000fe0ed602"
+        },
+        {
+          "tile": "Copernicus_DSM_COG_10_N43_00_E010_00_DEM",
+          "url": "https://copernicus-dem-30m.s3.amazonaws.com/Copernicus_DSM_COG_10_N43_00_E010_00_DEM/Copernicus_DSM_COG_10_N43_00_E010_00_DEM.tif",
+          "status": "available",
+          "file": "raw/emilia-romagna/dem/Copernicus_DSM_COG_10_N43_00_E010_00_DEM.tif",
+          "sha256": "c97f97db6637b4100b20c894d9b609e79e21ba69eed07ef6532ca06494b0472d"
+        },
+        {
+          "tile": "Copernicus_DSM_COG_10_N43_00_E011_00_DEM",
+          "url": "https://copernicus-dem-30m.s3.amazonaws.com/Copernicus_DSM_COG_10_N43_00_E011_00_DEM/Copernicus_DSM_COG_10_N43_00_E011_00_DEM.tif",
+          "status": "available",
+          "file": "raw/emilia-romagna/dem/Copernicus_DSM_COG_10_N43_00_E011_00_DEM.tif",
+          "sha256": "40c9f102b9a5731777456a78b5f5a8fc1c1b0f90421eaf625a3f3070d2ca4f98"
+        },
+        {
+          "tile": "Copernicus_DSM_COG_10_N43_00_E012_00_DEM",
+          "url": "https://copernicus-dem-30m.s3.amazonaws.com/Copernicus_DSM_COG_10_N43_00_E012_00_DEM/Copernicus_DSM_COG_10_N43_00_E012_00_DEM.tif",
+          "status": "available",
+          "file": "raw/emilia-romagna/dem/Copernicus_DSM_COG_10_N43_00_E012_00_DEM.tif",
+          "sha256": "5a06accae94001aa8ca19c70f142b54e18579eca2ec731921e0996a1f1c44da9"
+        },
+        {
+          "tile": "Copernicus_DSM_COG_10_N44_00_E009_00_DEM",
+          "url": "https://copernicus-dem-30m.s3.amazonaws.com/Copernicus_DSM_COG_10_N44_00_E009_00_DEM/Copernicus_DSM_COG_10_N44_00_E009_00_DEM.tif",
+          "status": "available",
+          "file": "raw/emilia-romagna/dem/Copernicus_DSM_COG_10_N44_00_E009_00_DEM.tif",
+          "sha256": "8fdd9ba5a8531a18ead33093ab6dadb361f1c017621cb0a7a7742d771fd357f7"
+        },
+        {
+          "tile": "Copernicus_DSM_COG_10_N44_00_E010_00_DEM",
+          "url": "https://copernicus-dem-30m.s3.amazonaws.com/Copernicus_DSM_COG_10_N44_00_E010_00_DEM/Copernicus_DSM_COG_10_N44_00_E010_00_DEM.tif",
+          "status": "available",
+          "file": "raw/emilia-romagna/dem/Copernicus_DSM_COG_10_N44_00_E010_00_DEM.tif",
+          "sha256": "01e588e088de5656d59e0620190a181cccd8ac0a60a90880933996000d8e95cc"
+        },
+        {
+          "tile": "Copernicus_DSM_COG_10_N44_00_E011_00_DEM",
+          "url": "https://copernicus-dem-30m.s3.amazonaws.com/Copernicus_DSM_COG_10_N44_00_E011_00_DEM/Copernicus_DSM_COG_10_N44_00_E011_00_DEM.tif",
+          "status": "available",
+          "file": "raw/emilia-romagna/dem/Copernicus_DSM_COG_10_N44_00_E011_00_DEM.tif",
+          "sha256": "dec25503aa95a0956bb572f48fe7537a8aa767a1709f19f5d929b57f9e54281f"
+        },
+        {
+          "tile": "Copernicus_DSM_COG_10_N44_00_E012_00_DEM",
+          "url": "https://copernicus-dem-30m.s3.amazonaws.com/Copernicus_DSM_COG_10_N44_00_E012_00_DEM/Copernicus_DSM_COG_10_N44_00_E012_00_DEM.tif",
+          "status": "available",
+          "file": "raw/emilia-romagna/dem/Copernicus_DSM_COG_10_N44_00_E012_00_DEM.tif",
+          "sha256": "85e136100e1c4ef2561b96c3a7068af5c2b279d7d1e7a1aa88a2a8421d0de2e3"
+        },
+        {
+          "tile": "Copernicus_DSM_COG_10_N45_00_E009_00_DEM",
+          "url": "https://copernicus-dem-30m.s3.amazonaws.com/Copernicus_DSM_COG_10_N45_00_E009_00_DEM/Copernicus_DSM_COG_10_N45_00_E009_00_DEM.tif",
+          "status": "available",
+          "file": "raw/emilia-romagna/dem/Copernicus_DSM_COG_10_N45_00_E009_00_DEM.tif",
+          "sha256": "fb357e36d4f0ebea0c96cec7793c686506bb6aaeb34b92d464b46f05889f824d"
+        },
+        {
+          "tile": "Copernicus_DSM_COG_10_N45_00_E010_00_DEM",
+          "url": "https://copernicus-dem-30m.s3.amazonaws.com/Copernicus_DSM_COG_10_N45_00_E010_00_DEM/Copernicus_DSM_COG_10_N45_00_E010_00_DEM.tif",
+          "status": "available",
+          "file": "raw/emilia-romagna/dem/Copernicus_DSM_COG_10_N45_00_E010_00_DEM.tif",
+          "sha256": "2a9fe89bcfdf22bb882cf70a5cabd562275fb4f01a05e6177cfc78e298a04a0a"
+        },
+        {
+          "tile": "Copernicus_DSM_COG_10_N45_00_E011_00_DEM",
+          "url": "https://copernicus-dem-30m.s3.amazonaws.com/Copernicus_DSM_COG_10_N45_00_E011_00_DEM/Copernicus_DSM_COG_10_N45_00_E011_00_DEM.tif",
+          "status": "available",
+          "file": "raw/emilia-romagna/dem/Copernicus_DSM_COG_10_N45_00_E011_00_DEM.tif",
+          "sha256": "6bf4843a3ef557d4b91509fb42dc51c5c330de15124750f0948b887c9074d7c0"
+        },
+        {
+          "tile": "Copernicus_DSM_COG_10_N45_00_E012_00_DEM",
+          "url": "https://copernicus-dem-30m.s3.amazonaws.com/Copernicus_DSM_COG_10_N45_00_E012_00_DEM/Copernicus_DSM_COG_10_N45_00_E012_00_DEM.tif",
+          "status": "available",
+          "file": "raw/emilia-romagna/dem/Copernicus_DSM_COG_10_N45_00_E012_00_DEM.tif",
+          "sha256": "9f546e3190f513568715bc9646cd69db3073f76165b67377eb0227bae35d0d08"
+        }
+      ]
+    },
+    "waterways": {
+      "source": "OpenStreetMap",
+      "filter": "waterway=river|canal|stream",
+      "count": 28191,
+      "file": "raw/emilia-romagna/emilia_romagna.osm.pbf",
+      "sha256": "1767cc028d44840b9db31b2ecc3d41495df9ac52bbcc78da8309a5f02831a00c"
+    },
+    "soil_consumption": {
+      "file": "A_territorio/ispra_consumo_suolo_2026.xlsx",
+      "sha256": "716e884e4249c6585b0d5d869a2dc76fd1c7bb14205a2e54e8d56e867b8cf3bd",
+      "derived": "2025 meno incrementi netti 2022-2025",
+      "municipalities": 7896
+    },
+    "idrogeo": {
+      "fields": [
+        "aridp3_p",
+        "aridp2_p",
+        "aridp1_p"
+      ],
+      "layer": "municipalities"
+    }
+  },
+  "timings": {
+    "sampling_s": 1.85,
+    "inputs_s": 2.18,
+    "features_s": 3.49,
+    "cross_validation_s": 31.51,
+    "cross_event_s": 2.1,
+    "final_fit_s": 2.46,
+    "asset_scoring_s": 6.03,
+    "total_s": 49.69
+  },
+  "evaluation": {
+    "folds": [
+      {
+        "fold": 0,
+        "test_blocks": 11,
+        "train_samples": 28278,
+        "test_samples": 7795,
+        "train_prevalence": 0.0831,
+        "test_prevalence": 0.0373,
+        "leakage_checks": {
+          "shared_blocks": 0,
+          "min_train_test_distance_m": 1017.0,
+          "margin_respected": true,
+          "removed_by_margin": 2904,
+          "label_in_features": false,
+          "features_from_ems": false,
+          "shuffled_label_auc": 0.5744
+        },
+        "scorers": {
+          "B0a_distanza_corso_acqua": {
+            "roc_auc": 0.528,
+            "pr_auc": 0.0423,
+            "brier": 0.0382,
+            "fit_s": 0.026,
+            "predict_s": 0.001
+          },
+          "B0b_quota_relativa": {
+            "roc_auc": 0.7201,
+            "pr_auc": 0.0653,
+            "brier": 0.0434,
+            "fit_s": 0.013,
+            "predict_s": 0.001
+          },
+          "B1_logistica_quota_distanza": {
+            "roc_auc": 0.783,
+            "pr_auc": 0.0844,
+            "brier": 0.0454,
+            "fit_s": 0.026,
+            "predict_s": 0.005
+          },
+          "B2_logistica_idrogeo": {
+            "roc_auc": 0.7186,
+            "pr_auc": 0.0739,
+            "brier": 0.042,
+            "fit_s": 0.013,
+            "predict_s": 0.004
+          },
+          "HGB_fm1": {
+            "roc_auc": 0.8325,
+            "pr_auc": 0.2056,
+            "brier": 0.0343,
+            "fit_s": 1.59,
+            "predict_s": 0.067,
+            "permutation_importance": {
+              "elevation_m": 0.2187,
+              "slope_deg": 0.0172,
+              "dist_waterway_m": 0.0232,
+              "rel_height_m": 0.0706,
+              "idrogeo_p3_pct": 0.007,
+              "idrogeo_p2_pct": 0.0148,
+              "idrogeo_p1_pct": -0.0005,
+              "soil_consumed_2022_pct": 0.0241
+            }
+          }
+        }
+      },
+      {
+        "fold": 1,
+        "test_blocks": 13,
+        "train_samples": 28205,
+        "test_samples": 7795,
+        "train_prevalence": 0.0785,
+        "test_prevalence": 0.0618,
+        "leakage_checks": {
+          "shared_blocks": 0,
+          "min_train_test_distance_m": 1005.9,
+          "margin_respected": true,
+          "removed_by_margin": 2977,
+          "label_in_features": false,
+          "features_from_ems": false,
+          "shuffled_label_auc": 0.5814
+        },
+        "scorers": {
+          "B0a_distanza_corso_acqua": {
+            "roc_auc": 0.5613,
+            "pr_auc": 0.0728,
+            "brier": 0.0584,
+            "fit_s": 0.031,
+            "predict_s": 0.001
+          },
+          "B0b_quota_relativa": {
+            "roc_auc": 0.6683,
+            "pr_auc": 0.0811,
+            "brier": 0.0588,
+            "fit_s": 0.015,
+            "predict_s": 0.001
+          },
+          "B1_logistica_quota_distanza": {
+            "roc_auc": 0.8575,
+            "pr_auc": 0.2647,
+            "brier": 0.0519,
+            "fit_s": 0.02,
+            "predict_s": 0.005
+          },
+          "B2_logistica_idrogeo": {
+            "roc_auc": 0.7942,
+            "pr_auc": 0.1646,
+            "brier": 0.0552,
+            "fit_s": 0.017,
+            "predict_s": 0.005
+          },
+          "HGB_fm1": {
+            "roc_auc": 0.7883,
+            "pr_auc": 0.1594,
+            "brier": 0.0668,
+            "fit_s": 2.377,
+            "predict_s": 0.064,
+            "permutation_importance": {
+              "elevation_m": 0.225,
+              "slope_deg": 0.0199,
+              "dist_waterway_m": 0.0196,
+              "rel_height_m": 0.0114,
+              "idrogeo_p3_pct": 0.0095,
+              "idrogeo_p2_pct": -0.02,
+              "idrogeo_p1_pct": -0.0002,
+              "soil_consumed_2022_pct": -0.0008
+            }
+          }
+        }
+      },
+      {
+        "fold": 2,
+        "test_blocks": 12,
+        "train_samples": 28269,
+        "test_samples": 7794,
+        "train_prevalence": 0.0703,
+        "test_prevalence": 0.0736,
+        "leakage_checks": {
+          "shared_blocks": 0,
+          "min_train_test_distance_m": 1005.6,
+          "margin_respected": true,
+          "removed_by_margin": 2914,
+          "label_in_features": false,
+          "features_from_ems": false,
+          "shuffled_label_auc": 0.5648
+        },
+        "scorers": {
+          "B0a_distanza_corso_acqua": {
+            "roc_auc": 0.4516,
+            "pr_auc": 0.0651,
+            "brier": 0.0682,
+            "fit_s": 0.024,
+            "predict_s": 0.001
+          },
+          "B0b_quota_relativa": {
+            "roc_auc": 0.744,
+            "pr_auc": 0.1339,
+            "brier": 0.0676,
+            "fit_s": 0.018,
+            "predict_s": 0.001
+          },
+          "B1_logistica_quota_distanza": {
+            "roc_auc": 0.8207,
+            "pr_auc": 0.2103,
+            "brier": 0.0622,
+            "fit_s": 0.017,
+            "predict_s": 0.004
+          },
+          "B2_logistica_idrogeo": {
+            "roc_auc": 0.7213,
+            "pr_auc": 0.1256,
+            "brier": 0.0664,
+            "fit_s": 0.016,
+            "predict_s": 0.004
+          },
+          "HGB_fm1": {
+            "roc_auc": 0.823,
+            "pr_auc": 0.2597,
+            "brier": 0.0623,
+            "fit_s": 2.285,
+            "predict_s": 0.065,
+            "permutation_importance": {
+              "elevation_m": 0.2845,
+              "slope_deg": 0.0028,
+              "dist_waterway_m": 0.0087,
+              "rel_height_m": 0.0257,
+              "idrogeo_p3_pct": 0.0182,
+              "idrogeo_p2_pct": 0.0205,
+              "idrogeo_p1_pct": -0.0,
+              "soil_consumed_2022_pct": -0.0007
+            }
+          }
+        }
+      },
+      {
+        "fold": 3,
+        "test_blocks": 12,
+        "train_samples": 28700,
+        "test_samples": 7797,
+        "train_prevalence": 0.0702,
+        "test_prevalence": 0.084,
+        "leakage_checks": {
+          "shared_blocks": 0,
+          "min_train_test_distance_m": 1026.3,
+          "margin_respected": true,
+          "removed_by_margin": 2480,
+          "label_in_features": false,
+          "features_from_ems": false,
+          "shuffled_label_auc": 0.5094
+        },
+        "scorers": {
+          "B0a_distanza_corso_acqua": {
+            "roc_auc": 0.4098,
+            "pr_auc": 0.0698,
+            "brier": 0.0774,
+            "fit_s": 0.028,
+            "predict_s": 0.001
+          },
+          "B0b_quota_relativa": {
+            "roc_auc": 0.7199,
+            "pr_auc": 0.1376,
+            "brier": 0.0759,
+            "fit_s": 0.014,
+            "predict_s": 0.001
+          },
+          "B1_logistica_quota_distanza": {
+            "roc_auc": 0.8959,
+            "pr_auc": 0.4659,
+            "brier": 0.0685,
+            "fit_s": 0.019,
+            "predict_s": 0.005
+          },
+          "B2_logistica_idrogeo": {
+            "roc_auc": 0.8402,
+            "pr_auc": 0.2718,
+            "brier": 0.0703,
+            "fit_s": 0.017,
+            "predict_s": 0.005
+          },
+          "HGB_fm1": {
+            "roc_auc": 0.8756,
+            "pr_auc": 0.4484,
+            "brier": 0.0616,
+            "fit_s": 2.212,
+            "predict_s": 0.062,
+            "permutation_importance": {
+              "elevation_m": 0.3185,
+              "slope_deg": 0.0128,
+              "dist_waterway_m": 0.0232,
+              "rel_height_m": 0.0475,
+              "idrogeo_p3_pct": 0.0164,
+              "idrogeo_p2_pct": 0.0014,
+              "idrogeo_p1_pct": -0.0,
+              "soil_consumed_2022_pct": -0.0043
+            }
+          }
+        }
+      },
+      {
+        "fold": 4,
+        "test_blocks": 13,
+        "train_samples": 28285,
+        "test_samples": 7796,
+        "train_prevalence": 0.0635,
+        "test_prevalence": 0.1063,
+        "leakage_checks": {
+          "shared_blocks": 0,
+          "min_train_test_distance_m": 1018.1,
+          "margin_respected": true,
+          "removed_by_margin": 2896,
+          "label_in_features": false,
+          "features_from_ems": false,
+          "shuffled_label_auc": 0.4633
+        },
+        "scorers": {
+          "B0a_distanza_corso_acqua": {
+            "roc_auc": 0.5208,
+            "pr_auc": 0.1096,
+            "brier": 0.0969,
+            "fit_s": 0.025,
+            "predict_s": 0.001
+          },
+          "B0b_quota_relativa": {
+            "roc_auc": 0.693,
+            "pr_auc": 0.1742,
+            "brier": 0.0954,
+            "fit_s": 0.015,
+            "predict_s": 0.001
+          },
+          "B1_logistica_quota_distanza": {
+            "roc_auc": 0.7303,
+            "pr_auc": 0.168,
+            "brier": 0.0901,
+            "fit_s": 0.021,
+            "predict_s": 0.005
+          },
+          "B2_logistica_idrogeo": {
+            "roc_auc": 0.7328,
+            "pr_auc": 0.319,
+            "brier": 0.0905,
+            "fit_s": 0.017,
+            "predict_s": 0.005
+          },
+          "HGB_fm1": {
+            "roc_auc": 0.7533,
+            "pr_auc": 0.1974,
+            "brier": 0.101,
+            "fit_s": 2.349,
+            "predict_s": 0.071,
+            "permutation_importance": {
+              "elevation_m": 0.1821,
+              "slope_deg": 0.0142,
+              "dist_waterway_m": -0.0054,
+              "rel_height_m": 0.0317,
+              "idrogeo_p3_pct": 0.0134,
+              "idrogeo_p2_pct": 0.01,
+              "idrogeo_p1_pct": -0.0001,
+              "soil_consumed_2022_pct": 0.0291
+            }
+          }
+        }
+      }
+    ],
+    "summary": {
+      "B0a_distanza_corso_acqua": {
+        "mean_roc_auc": 0.4943,
+        "min_fold_roc_auc": 0.4098,
+        "mean_pr_auc": 0.0719,
+        "mean_brier": 0.0678,
+        "fit_s_total": 0.13
+      },
+      "B0b_quota_relativa": {
+        "mean_roc_auc": 0.7091,
+        "min_fold_roc_auc": 0.6683,
+        "mean_pr_auc": 0.1184,
+        "mean_brier": 0.0682,
+        "fit_s_total": 0.07
+      },
+      "B1_logistica_quota_distanza": {
+        "mean_roc_auc": 0.8175,
+        "min_fold_roc_auc": 0.7303,
+        "mean_pr_auc": 0.2387,
+        "mean_brier": 0.0636,
+        "fit_s_total": 0.1
+      },
+      "B2_logistica_idrogeo": {
+        "mean_roc_auc": 0.7614,
+        "min_fold_roc_auc": 0.7186,
+        "mean_pr_auc": 0.191,
+        "mean_brier": 0.0649,
+        "fit_s_total": 0.08
+      },
+      "HGB_fm1": {
+        "mean_roc_auc": 0.8145,
+        "min_fold_roc_auc": 0.7533,
+        "mean_pr_auc": 0.2541,
+        "mean_brier": 0.0652,
+        "fit_s_total": 10.81
+      }
+    },
+    "evaluated_points": 38977,
+    "mean_test_prevalence": 0.0726
+  },
+  "gate": {
+    "thresholds": {
+      "min_mean_auc": 0.75,
+      "min_fold_auc": 0.65,
+      "min_margin_over_best_baseline": 0.03,
+      "min_folds_with_margin": 4,
+      "min_pr_auc_over_prevalence": 2.0
+    },
+    "best_baseline": "B1_logistica_quota_distanza",
+    "model_absolute": {
+      "checks": {
+        "mean_auc": true,
+        "min_fold_auc": true,
+        "pr_auc_over_prevalence": true
+      },
+      "mean_pr_auc_over_prevalence": 3.763,
+      "passed": true
+    },
+    "model_vs_best_baseline": {
+      "mean_margin": -0.003,
+      "fold_margins": [
+        0.0495,
+        -0.0692,
+        0.0023,
+        -0.0203,
+        0.023
+      ],
+      "folds_with_margin": 1,
+      "mean_margin_ok": false,
+      "folds_ok": false
+    },
+    "model_passed": false,
+    "baselines_absolute": {
+      "B0a_distanza_corso_acqua": {
+        "checks": {
+          "mean_auc": false,
+          "min_fold_auc": false,
+          "pr_auc_over_prevalence": false
+        },
+        "mean_pr_auc_over_prevalence": 1.012,
+        "passed": false
+      },
+      "B0b_quota_relativa": {
+        "checks": {
+          "mean_auc": false,
+          "min_fold_auc": true,
+          "pr_auc_over_prevalence": false
+        },
+        "mean_pr_auc_over_prevalence": 1.632,
+        "passed": false
+      },
+      "B1_logistica_quota_distanza": {
+        "checks": {
+          "mean_auc": true,
+          "min_fold_auc": true,
+          "pr_auc_over_prevalence": true
+        },
+        "mean_pr_auc_over_prevalence": 3.306,
+        "passed": true
+      },
+      "B2_logistica_idrogeo": {
+        "checks": {
+          "mean_auc": true,
+          "min_fold_auc": true,
+          "pr_auc_over_prevalence": true
+        },
+        "mean_pr_auc_over_prevalence": 2.518,
+        "passed": true
+      }
+    },
+    "admitted_scorer": "B1_logistica_quota_distanza",
+    "rule": "Il modello è ammesso se supera i criteri assoluti e la baseline migliore di almeno 0,03 di ROC-AUC in media e in almeno 4 fold su 5. Altrimenti è ammessa la baseline migliore se supera da sola i criteri assoluti, oppure nessun punteggio."
+  },
+  "admitted_scorer": "B1_logistica_quota_distanza",
+  "cross_event": {
+    "train_EMSR659_test_EMSR664": {
+      "train": 7174,
+      "test": 31921,
+      "test_prevalence": 0.0626,
+      "B0a_distanza_corso_acqua": 0.5325,
+      "B0b_quota_relativa": 0.6594,
+      "B1_logistica_quota_distanza": 0.7767,
+      "B2_logistica_idrogeo": 0.6577,
+      "HGB_fm1": 0.6911
+    },
+    "train_EMSR664_test_EMSR659": {
+      "status": "non_valutabile",
+      "train": 34518,
+      "test": 4505,
+      "test_positives": 0,
+      "reason": "una sola classe nel test: nessun allagamento osservato fuori dalla copertura dell'altro evento"
+    }
+  },
+  "environment": {
+    "python": "3.12.13",
+    "sklearn": "1.9.1",
+    "machine": "arm64",
+    "system": "Darwin",
+    "processor": "arm"
+  },
+  "artifact": {
+    "file": "processed/emilia-romagna/model/flood_model.joblib",
+    "sha256": "3185ce9963df3cb2828ee641edc59427119008d35ae776ad9e811437857aa8e1"
+  },
+  "asset_scores": {
+    "file": "processed/emilia-romagna/model/asset_scores.json",
+    "assets": 4536,
+    "outside_training_area": 3419,
+    "threshold": 0.1963828172828768,
+    "threshold_rule": "quantile (1 − prevalenza di addestramento) del punteggio ammesso sui punti di addestramento, fissato prima dei numeri"
+  }
+}
