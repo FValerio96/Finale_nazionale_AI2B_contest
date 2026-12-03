@@ -1,0 +1,36 @@
+[project]
+name = "finale-nazionale-ai2b-contest"
+version = "0.1.0"
+description = "Add your description here"
+readme = "README.md"
+authors = [
+    { name = "Emanuele Fontana", email = "fontanaemanuele14@gmail.com" }
+]
+requires-python = ">=3.12"
+dependencies = [
+    "matplotlib>=3.11.2",
+    "numpy>=2.5.5",
+    "opencv-python>=5.1.0.95",
+    "pandas>=3.1.2",
+    "scikit-learn>=1.9.1",
+    "torch",
+    "torchaudio",
+    "torchvision",
+]
+
+[project.scripts]
+finale-nazionale-ai2b-contest = "finale_nazionale_ai2b_contest:main"
+
+[[tool.uv.index]]
+name = "pytorch"
+url = "https://download.pytorch.org/whl/cu128"
+explicit = true
+
+[tool.uv.sources]
+torch = { index = "pytorch" }
+torchvision = { index = "pytorch" }
+torchaudio = { index = "pytorch" }
+
+[build-system]
+requires = ["uv_build>=0.13.7,<0.14.0"]
+build-backend = "uv_build"
