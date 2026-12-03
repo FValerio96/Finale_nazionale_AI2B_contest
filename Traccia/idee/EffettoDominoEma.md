@@ -8,7 +8,7 @@
 **Destinatari:** Regione, Comuni, Protezione Civile, gestori delle infrastrutture energetiche e servizi essenziali.
 
 > **Non mappiamo soltanto il rischio. Mappiamo il suo effetto domino.**
-
+ 
 ---
 
 ## 1. Executive summary
