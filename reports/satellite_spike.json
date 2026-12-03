@@ -1,0 +1,205 @@
+{
+  "scenes": {
+    "before": "https://planetarycomputer.microsoft.com/api/stac/v1/collections/sentinel-1-rtc/items/S1A_IW_GRDH_1SDV_20230428T051944_20230428T052009_048292_05CEBB_rtc",
+    "after": "https://planetarycomputer.microsoft.com/api/stac/v1/collections/sentinel-1-rtc/items/S1A_IW_GRDH_1SDV_20230522T051946_20230522T052011_048642_05D9B6_rtc"
+  },
+  "orbit": 95,
+  "sentinel_source_utc": "2023-05-22T05:19:58Z",
+  "reference": "© European Union, Copernicus Emergency Management Service",
+  "purpose": "Single-event flood extent detection, with spatial holdouts and same-day optical reference",
+  "pixel_size_m": 30,
+  "buffer_m": 1000,
+  "threshold_selection": "F1 maximized on training areas only",
+  "macro_average": {
+    "delta_vv": {
+      "average_precision": 0.11670989785975351,
+      "roc_auc": 0.5970628242906236,
+      "iou": 0.0767247028655471,
+      "precision": 0.2515152648352823,
+      "recall": 0.177500266284661
+    },
+    "delta_vh": {
+      "average_precision": 0.06688925649083113,
+      "roc_auc": 0.5792829898176459,
+      "iou": 0.04799066038267889,
+      "precision": 0.09751059709728015,
+      "recall": 0.13285552838549353
+    },
+    "ml_pre_only": {
+      "average_precision": 0.03525962621314703,
+      "roc_auc": 0.6171804969839737,
+      "iou": 0.01897133571057989,
+      "precision": 0.04660880331767537,
+      "recall": 0.08444520042208375
+    },
+    "ml_vv_vh": {
+      "average_precision": 0.1639541634227843,
+      "roc_auc": 0.7039316116887564,
+      "iou": 0.10895537822959239,
+      "precision": 0.2803578674422977,
+      "recall": 0.23558370951683325
+    },
+    "ml_vv_vh_context": {
+      "average_precision": 0.15326014463652002,
+      "roc_auc": 0.751571201473827,
+      "iou": 0.12263345639678325,
+      "precision": 0.28872426007387775,
+      "recall": 0.282790363112985
+    }
+  },
+  "folds": [
+    {
+      "area": "Forlì",
+      "copernicus_zip": "https://rapidmapping.emergency.copernicus.eu/backend/EMSR664/AOI01/GRA_PRODUCT/EMSR664_AOI01_GRA_PRODUCT_v2.zip",
+      "copernicus_source_utc": "2023-05-22T10:27:00Z",
+      "pixels_train": 73438,
+      "pixels_test": 49878,
+      "pixels_flood": 2425,
+      "prevalence": 0.04861862945587233,
+      "metrics": {
+        "delta_vv": {
+          "average_precision": 0.17598686874296032,
+          "roc_auc": 0.5331801950101034,
+          "iou": 0.11614837017609592,
+          "precision": 0.5595667870036101,
+          "recall": 0.12783505154639174,
+          "threshold": 3.9141438007354736
+        },
+        "delta_vh": {
+          "average_precision": 0.14136106541381316,
+          "roc_auc": 0.540284700585995,
+          "iou": 0.09212214523992815,
+          "precision": 0.19606772255598034,
+          "recall": 0.14804123711340206,
+          "threshold": 2.508495330810547
+        },
+        "ml_pre_only": {
+          "average_precision": 0.07539681214944925,
+          "roc_auc": 0.6400514192990959,
+          "iou": 0.027172195892575038,
+          "precision": 0.10411622276029056,
+          "recall": 0.03546391752577319,
+          "threshold": 0.028193807650114616
+        },
+        "ml_vv_vh": {
+          "average_precision": 0.2856369989897159,
+          "roc_auc": 0.7138557326717851,
+          "iou": 0.17165814463111762,
+          "precision": 0.6002554278416348,
+          "recall": 0.19381443298969073,
+          "threshold": 0.06731292309522298
+        },
+        "ml_vv_vh_context": {
+          "average_precision": 0.2645666978285168,
+          "roc_auc": 0.7470173048057753,
+          "iou": 0.1690493209435311,
+          "precision": 0.5591016548463357,
+          "recall": 0.19505154639175257,
+          "threshold": 0.12920232004956775
+        }
+      }
+    },
+    {
+      "area": "Castel Bolognese",
+      "copernicus_zip": "https://rapidmapping.emergency.copernicus.eu/backend/EMSR664/AOI03/GRA_PRODUCT/EMSR664_AOI03_GRA_PRODUCT_v1.zip",
+      "copernicus_source_utc": "2023-05-22T10:26:59Z",
+      "pixels_train": 77945,
+      "pixels_test": 45371,
+      "pixels_flood": 752,
+      "prevalence": 0.016574463864583104,
+      "metrics": {
+        "delta_vv": {
+          "average_precision": 0.033000688392557306,
+          "roc_auc": 0.5735345010927031,
+          "iou": 0.04305799648506151,
+          "precision": 0.11264367816091954,
+          "recall": 0.06515957446808511,
+          "threshold": 3.145819664001465
+        },
+        "delta_vh": {
+          "average_precision": 0.021389132894045537,
+          "roc_auc": 0.5316034803892817,
+          "iou": 0.012307692307692308,
+          "precision": 0.05106382978723404,
+          "recall": 0.015957446808510637,
+          "threshold": 3.379730224609375
+        },
+        "ml_pre_only": {
+          "average_precision": 0.02115164977525167,
+          "roc_auc": 0.5497476298142239,
+          "iou": 0.021213026590976996,
+          "precision": 0.02663165791447862,
+          "recall": 0.09441489361702128,
+          "threshold": 0.06027893848413187
+        },
+        "ml_vv_vh": {
+          "average_precision": 0.05782884210399307,
+          "roc_auc": 0.6047280092013086,
+          "iou": 0.0656763096168882,
+          "precision": 0.13747954173486088,
+          "recall": 0.11170212765957446,
+          "threshold": 0.15189972165810087
+        },
+        "ml_vv_vh_context": {
+          "average_precision": 0.12636800693173536,
+          "roc_auc": 0.6568842410660852,
+          "iou": 0.12915407854984895,
+          "precision": 0.23014804845222073,
+          "recall": 0.22739361702127658,
+          "threshold": 0.18240934153961189
+        }
+      }
+    },
+    {
+      "area": "Cesena",
+      "copernicus_zip": "https://rapidmapping.emergency.copernicus.eu/backend/EMSR664/AOI05/GRA_PRODUCT/EMSR664_AOI05_GRA_PRODUCT_v2.zip",
+      "copernicus_source_utc": "2023-05-22T10:18:02Z",
+      "pixels_train": 95249,
+      "pixels_test": 28067,
+      "pixels_flood": 162,
+      "prevalence": 0.005771902946520825,
+      "metrics": {
+        "delta_vv": {
+          "average_precision": 0.1411421364437429,
+          "roc_auc": 0.6844737767690644,
+          "iou": 0.07096774193548387,
+          "precision": 0.08233532934131736,
+          "recall": 0.3395061728395062,
+          "threshold": 3.026762008666992
+        },
+        "delta_vh": {
+          "average_precision": 0.037917571164634706,
+          "roc_auc": 0.6659607884776612,
+          "iou": 0.03954214360041623,
+          "precision": 0.04540023894862605,
+          "recall": 0.2345679012345679,
+          "threshold": 2.7714309692382812
+        },
+        "ml_pre_only": {
+          "average_precision": 0.009230416714740177,
+          "roc_auc": 0.6617424418386014,
+          "iou": 0.008528784648187633,
+          "precision": 0.009078529278256923,
+          "recall": 0.12345679012345678,
+          "threshold": 0.04307549765695532
+        },
+        "ml_vv_vh": {
+          "average_precision": 0.1483966491746439,
+          "roc_auc": 0.7932110931931753,
+          "iou": 0.08953168044077135,
+          "precision": 0.10333863275039745,
+          "recall": 0.4012345679012346,
+          "threshold": 0.1224249766895605
+        },
+        "ml_vv_vh_context": {
+          "average_precision": 0.06884572914930791,
+          "roc_auc": 0.8508120585496206,
+          "iou": 0.0696969696969697,
+          "precision": 0.07692307692307693,
+          "recall": 0.42592592592592593,
+          "threshold": 0.21978500564922318
+        }
+      }
+    }
+  ]
+}
