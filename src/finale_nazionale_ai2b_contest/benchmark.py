@@ -30,7 +30,7 @@ def benchmark(data_dir: Path, *, samples: int = 6, eur_per_hour: float = 0.10) -
         engine_ms = round(1000 * (perf_counter() - start), 2)
         response = analyze(model, run.as_dict(), list(run.rows), budget, question=question)
         result = {key: response[key] for key in (
-            "status", "model", "model_revision", "input_tokens", "output_tokens", "load_ms", "generation_ms",
+            "status", "model", "model_revision", "device", "dtype", "input_tokens", "output_tokens", "load_ms", "generation_ms",
         )}
         result.update(mode=run.mode, engine_ms=engine_ms, latency_ms=round(1000 * (perf_counter() - start), 2))
         if response.get("error"):
@@ -58,16 +58,18 @@ def benchmark(data_dir: Path, *, samples: int = 6, eur_per_hour: float = 0.10) -
         }
         projection = {
             "is_estimate": True, "requests_per_day": daily, "assumed_utilization": utilization,
-            "assumed_eur_per_cpu_replica_hour": eur_per_hour, "serial_cpu_replicas": replicas,
+            "device": cold["device"], "assumed_eur_per_replica_hour": eur_per_hour, "serial_replicas": replicas,
             "estimated_daily_eur": round(replicas * 24 * eur_per_hour, 2),
             "estimated_30_day_eur": round(replicas * 24 * 30 * eur_per_hour, 2),
             "basis": "Repliche con prestazioni comparabili alla macchina di test, attive 24 ore al giorno. Tariffa ipotizzata.",
         }
+        if cold["device"] == "cpu":
+            projection.update(assumed_eur_per_cpu_replica_hour=eur_per_hour, serial_cpu_replicas=replicas)
 
     engine = engine_latency(model)
     target = model.package.parent / "benchmark.json"
     write_json(target, {
-        "scope": "Ottimizzazione, recupero evidenze e generazione Qwen BF16 su CPU. Rendering e rete esclusi.",
+        "scope": "Ottimizzazione, recupero evidenze e generazione Qwen sul dispositivo riportato per ogni prova. Rendering e rete esclusi.",
         "data_load_ms": data_load_ms,
         "complete": cold["status"] == "generated" and len(valid) == samples,
         "engine_only": engine,

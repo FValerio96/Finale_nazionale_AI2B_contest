@@ -88,6 +88,8 @@ def top_k_substations(model: DominoModel, scenario: Scenario, k: int, *, method:
             "substation_type": model.records[cabin].get("substation_type"),
             "impact": round(100 * (after - before), 2), "structures": len(affected),
             "newly_isolated_primaries": sorted(newly_isolated), "structures_with_unknown_indirect": unknown_after,
+            "structure_ids": sorted(affected), "baseline_indirect_load": before, "simulated_indirect_load": after,
+            "baseline_unknown_indirect": unknown_before,
         })
     results.sort(key=lambda row: (-row["impact"], row["cabin_id"]))
     groups, previous, group = [], None, -1
@@ -101,7 +103,7 @@ def top_k_substations(model: DominoModel, scenario: Scenario, k: int, *, method:
     cut = 0 < k < len(results) and groups[k - 1] == groups[k]
     return {"version": RANKING_VERSION, "method": "impact", "k": k, "items": results[:k], "tie_cut": cut,
             "evaluated_cabins": len(results),
-            "definition": "aumento di 100 × Σ peso × E_ind se la cabina diventasse indisponibile, con il livello 2"}
+            "definition": "aumento di 100 × Σ peso × E_ind se la cabina diventasse indisponibile"}
 
 
 __all__ = ["top_k_structures", "top_k_substations", "CRITICALITY", "InterventionParameters"]

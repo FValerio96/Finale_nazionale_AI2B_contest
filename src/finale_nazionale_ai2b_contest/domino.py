@@ -487,11 +487,16 @@ class DominoModel:
 
     def simulate_outage(self, cabins: list[str], scenario_id: str | None, limit: int | None = None) -> list[dict]:
         scenario = self.scenario(scenario_id, cabins)
-        affected = set(scenario.unavailable)
-        affected.update(k for k, v in self.upstream(scenario).items() if v["state"] == "isolated")
+        return self.outage_rows(scenario, scenario.unavailable)[:limit]
+
+    def outage_rows(self, scenario: Scenario, cabins: frozenset[str], baseline: Scenario | None = None) -> list[dict]:
+        before = self.upstream(baseline) if baseline is not None else {}
+        affected = set(cabins)
+        affected.update(k for k, v in self.upstream(scenario).items()
+                        if v["state"] == "isolated" and before.get(k, {}).get("state") != "isolated")
         structures = {structure_id for cabin in affected for structure_id in self.graph.successors(cabin)}
         results = [self.explain_chain(structure_id, scenario) for structure_id in structures]
-        return sorted(results, key=rank_key)[:limit]
+        return sorted(results, key=rank_key)
 
     def cabin_priorities(self, cabins: frozenset[str]) -> list[dict]:
         results = []

@@ -9,14 +9,14 @@ import streamlit as st
 from shapely.geometry import Point
 from streamlit_folium import st_folium
 
-from .agent import analyze, build_evidence, write_audit
+from .agent import ask, grounded_text, write_audit
+from .evidence import build_evidence, describe_reference
 from .budget import InterventionParameters, optimize_budget
-from .dashboard_map import asset_label, asset_name, flood_center_marker, regional_map, unavailable_connections
-from .domino import FORMULA, DominoModel
+from .dashboard_map import MapSelection, asset_label, asset_name, connection_method, flood_center_marker, map_selection, regional_map
+from .domino import CRITICALITY, DominoModel
 from .exposure import replay_days
 from .prepare import REGION_SLUG
-from .ranking import top_k_structures
-from .scenarios import HISTORICAL_DEMO, flood_what_if_run, historical_run, predictive_run, replay_run
+from .scenarios import HISTORICAL_DEMO, flood_what_if_run, historical_run, replay_run
 from .tools import TOOLS, ToolContext, call_tool
 
 DATA = Path("data")
@@ -32,17 +32,14 @@ EXPOSURE = {
     "not_detected": "Non intersecata nella copertura EMS analizzata", "unknown": "Dato sconosciuto: fuori copertura EMS",
     "simulated_intersection": "Interseca l’area alluvionale simulata", "outside_simulated_area": "Fuori dal perimetro simulato",
 }
-UPSTREAM = {
-    "isolated": "Isolata a monte (rete AT ricostruita da OSM)", "connected": "Collegata a monte",
-    "unknown": "Stato a monte sconosciuto", "not_needed": "Già ipotizzata indisponibile",
-    "not_evaluated": "Livello 2 non valutato",
-}
 FLAGS = {
     "direct": "Esposizione diretta", "indirect_possible": "Possibile esposizione indiretta",
     "upstream_possible": "Possibile dipendenza a monte", "to_verify": "Dati da verificare",
 }
 FLAG_LABELS = {**FLAGS, "indirect_robust": "Esposizione indiretta robusta"}
 POLICIES = {"gse_rule_v1": "Area convenzionale GSE", "proximity_v1": "Prossimità (5 km)"}
+STRUCTURE_TYPES = {"hospital": "Ospedali", "nursing_home": "RSA", "school": "Scuole"}
+VISIBLE_TOOLS = ("structures_at_risk", "explain_chain", "top_k_structures", "top_k_substations")
 
 
 @st.cache_resource(show_spinner="Caricamento dei dati regionali…")
@@ -69,22 +66,22 @@ def flood_center(commune: str, geometry) -> tuple[float, float]:
     return origin.x, origin.y
 
 
-def select_flood_center(map_key: str, model: DominoModel) -> None:
+def select_flood_center(map_key: str, model: DominoModel) -> bool:
     click = st.session_state.get(map_key, {}).get("last_clicked")
     if not click:
-        return
+        return False
     lon, lat = click["lng"], click["lat"]
     event = (map_key, lon, lat)
     if event == st.session_state.get("flood-last-click"):
-        return
+        return False
     st.session_state["flood-last-click"] = event
     if not (isfinite(lon) and isfinite(lat)):
-        return
+        return True
     municipalities = model.municipalities
     containing = municipalities.loc[municipalities.geometry.covers(Point(lon, lat))]
     if containing.empty:
         st.session_state["flood-center-warning"] = "Scegli un punto dentro l’Emilia-Romagna."
-        return
+        return True
     chosen = containing.sort_values("municipality_id").iloc[0]
     province = chosen["province_id"] if st.session_state.get("province:what_if") is not None else None
     commune = chosen["municipality_id"]
@@ -92,6 +89,52 @@ def select_flood_center(map_key: str, model: DominoModel) -> None:
     st.session_state[f"flood-commune:{province}"] = commune
     st.session_state[f"flood-center:{commune}"] = (lon, lat)
     st.session_state.pop("flood-center-warning", None)
+    return True
+
+
+def select_map_element(map_key: str, focus_key: str, model: DominoModel, *, what_if: bool) -> None:
+    if what_if and select_flood_center(map_key, model):
+        return
+    tooltip = st.session_state.get(map_key, {}).get("last_object_clicked_tooltip") or ""
+    clicked = tooltip.rsplit(" · ", 1)[-1]
+    if clicked in model.records:
+        st.session_state[focus_key] = clicked
+
+
+def search_map_asset(model: DominoModel, focus_key: str) -> str | None:
+    municipalities = model.municipalities.set_index("municipality_id")["name"].to_dict()
+    options = {
+        key: " · ".join(filter(None, (asset_label(model, key), municipalities.get(record.get("municipality_id")),
+                                      *record.get("aliases", []))))
+        for key, record in model.records.items()
+        if record["category"] in CRITICALITY or record["category"] == "substation"
+    }
+    return st.selectbox("Cerca una struttura o una cabina", sorted(options, key=lambda key: options[key].casefold()),
+                        index=None, format_func=options.get, key=focus_key, placeholder="Cerca per nome, comune o ID OSM")
+
+
+def show_map_connections(model: DominoModel, selection: MapSelection) -> None:
+    cabin = model.records[selection.asset_id]["category"] == "substation"
+    with st.expander(f"Collegamenti · {asset_label(model, selection.asset_id)}", expanded=True):
+        if selection.candidate_links:
+            column, key = ("Struttura", "structure_id") if cabin else ("Cabina candidata", "cabin_id")
+            rows = [{
+                column: asset_label(model, edge[key]),
+                "Collegamento stimato": connection_method(edge),
+                "Distanza in linea d’aria (m)": edge.get("distance_m"),
+            } for edge in selection.candidate_links]
+            st.dataframe(rows, hide_index=True, height=36 + 35 * min(len(rows), 6))
+        else:
+            st.caption("Nessuna struttura associata a questa cabina nel grafo." if cabin else "Nessuna cabina candidata nel grafo.")
+
+        if cabin and selection.grid_links:
+            rows = [{
+                "Cabina collegata nella rete AT OSM": asset_label(model, target),
+                "Tensione massima (kV)": link["max_voltage_v"] / 1_000 if link.get("max_voltage_v") is not None else None,
+            } for _, target, link in selection.grid_links]
+            st.dataframe(rows, hide_index=True, height=36 + 35 * min(len(rows), 6))
+        elif cabin:
+            st.caption("Nessun collegamento diretto nella rete AT ricostruita da OSM.")
 
 
 def model_options(model: DominoModel) -> DominoModel:
@@ -231,88 +274,93 @@ def budget_panel(model, run):
 
 
 def show_sources(evidence: list[dict], citations: list[dict], key: str = "sources") -> None:
-    with st.expander("Fonti e prova del calcolo"):
-        labels = {item["evidence_id"]: item for item in evidence}
-        if citations:
-            for citation in citations:
-                names = [labels[ref]["label"] for ref in citation["evidence_ids"] if ref in labels]
-                remainder = f" · altri {len(names) - 6} riferimenti nel selettore" if len(names) > 6 else ""
-                st.text(f"[{citation['number']}] " + " · ".join(names[:6]) + remainder)
-        evidence_id = st.selectbox("Apri un riferimento", list(labels), format_func=lambda ref: labels[ref]["label"], key=f"{key}:select:{hash(tuple(labels))}")
-        if evidence_id:
-            reference = labels[evidence_id]
-            st.caption(evidence_id)
-            if reference["url"]:
-                st.link_button("Apri la fonte", reference["url"])
-            details = reference["details"]
-            if reference["kind"] == "idrogeo" and details["value"] is not None:
-                st.write(f"{details['meaning']} · **{points(details['value'])} {details['unit']}**")
-            st.json(details, expanded=False)
-
-
-def show_analysis(model, run, budget, evidence, budget_signature: str) -> None:
-    st.subheader("Spiegazione di Qwen")
-    question = st.text_input("Cosa vuoi capire?", placeholder="Con questo budget, dove interverresti e perché?", max_chars=500).strip()
-    request_key = (run.scenario_id, budget_signature, question)
-    preview = analyze(model, run.as_dict(), list(run.rows), budget, generate=False, evidence=evidence)
-
-    def request_answer():
-        return qwen_executor().submit(
-            analyze, model, run.as_dict(), list(run.rows), budget, question=question, audit_path=AUDIT, evidence=evidence,
+    if not evidence:
+        return
+    cited = {}
+    for citation in citations:
+        for ref in citation["evidence_ids"]:
+            cited.setdefault(ref, []).append(str(citation["number"]))
+    rows = []
+    important = ("score:", "edge:", "ems-feature:", "upstream:", "outage-effect:", "budget:", "gse:", "cer:", "model-score:")
+    for source in sorted(evidence, key=lambda record: not record["evidence_id"].startswith(important)):
+        ref = source["evidence_id"]
+        where, meaning = describe_reference(source)
+        rows.append({"Citazione": ", ".join(cited.get(ref, [])), "Dato": source["label"],
+                     "Dove si trova": where, "Cosa indica": meaning, "Link": source["url"]})
+    columns = ["Citazione", "Dato", "Dove si trova", "Cosa indica", "Link"] if cited else [
+        "Dato", "Dove si trova", "Cosa indica", "Link",
+    ]
+    with st.expander("Fonti citate" if cited else "Fonti del risultato"):
+        st.dataframe(
+            rows, key=key, column_order=columns, hide_index=True, width="stretch",
+            height=36 + 35 * min(len(rows), 6),
+            column_config={"Link": st.column_config.LinkColumn("Fonte", display_text="Apri")},
         )
 
-    def read_answer(future):
-        try:
-            return future.result()
-        except Exception as error:
-            return {**preview, "status": "generation_rejected", "error": str(error)}
+
+def show_chat(model, run, budget, parameters, focus_id, municipality_id, province_id) -> None:
+    st.subheader("Chat con Qwen")
+    st.caption("Puoi citare un nome o un ID OSM, oppure selezionare un elemento sulla mappa.")
+    if focus_id:
+        st.caption(f"Elemento selezionato · {asset_label(model, focus_id)}")
+    history_key = f"qwen-chat:{run.mode}"
+    state = st.session_state.get(history_key)
+    if state is None or state["run_id"] != run.scenario_id:
+        state = {"run_id": run.scenario_id, "messages": [], "pending": None}
+        st.session_state[history_key] = state
 
     @st.fragment(run_every=2)
-    def show_answer() -> None:
-        pending = st.session_state.get("qwen-pending")
-        if pending is not None and pending[1].done():
-            st.session_state["qwen-answer"] = (pending[0], read_answer(pending[1]))
-            st.session_state.pop("qwen-pending", None)
-            pending = None
+    def render_chat() -> None:
+        pending = state["pending"]
+        if pending is not None and pending.done():
+            try:
+                state["messages"][-1]["reply"] = pending.result()
+            except Exception:
+                state["messages"][-1]["error"] = "La richiesta non è stata completata. Riprova."
+            state["pending"] = None
 
-        entry = st.session_state.get("qwen-answer")
-        ready = entry is not None and entry[0] == request_key
-        if st.button("Rigenera con Qwen" if ready else "Mostra risposta di Qwen", key="show-qwen-answer"):
-            future = pending[1] if pending is not None and pending[0] == request_key else request_answer()
-            with st.spinner("Qwen sta preparando la spiegazione…"):
-                result = read_answer(future)
-            entry = (request_key, result)
-            st.session_state["qwen-answer"] = entry
-            st.session_state.pop("qwen-pending", None)
-            ready = True
-        elif not ready and pending is None:
-            st.session_state["qwen-pending"] = (request_key, request_answer())
+        for index, message in enumerate(state["messages"]):
+            with st.chat_message("user"):
+                st.text(message["question"])
+            with st.chat_message("assistant"):
+                if "error" in message:
+                    st.error(message["error"])
+                elif "reply" not in message:
+                    st.info("Qwen sta preparando la risposta…")
+                else:
+                    reply = message["reply"]
+                    if reply["generative"]:
+                        device = reply.get("device") or "dispositivo sconosciuto"
+                        reason = " · memoria GPU insufficiente" if reply.get("device_fallback") else ""
+                        st.caption(f"Qwen in locale · {device}{reason}")
+                    elif reply.get("facts"):
+                        st.caption("Risposta dai calcoli verificati")
+                        if reply.get("error"):
+                            st.caption(reply["error"])
+                    st.markdown(reply["answer"])
+                    show_sources(reply["evidence"], reply["citations"], key=f"{history_key}:{index}")
 
-        result = entry[1] if ready else preview
-        if result["generative"]:
-            st.caption(f"Generata in locale · {result['model']} · {result['input_tokens']} token in / {result['output_tokens']} out")
-        elif ready:
-            st.warning(f"Spiegazione di Qwen indisponibile. {result.get('error', '')}")
-        else:
-            st.info("Qwen sta preparando la spiegazione dello scenario. Nel frattempo puoi usare mappa e budget.")
-        if not result["generative"]:
-            st.caption("Anteprima dai calcoli verificati")
-        st.markdown(result["answer"])
-        show_sources(result["evidence"], result["citations"])
+        question = st.chat_input(
+            "Perché questa struttura è prioritaria? Che cosa succede se una cabina va fuori servizio?", max_chars=500,
+            key=f"{history_key}:input", disabled=state["pending"] is not None,
+        )
+        if question and question.strip():
+            question = question.strip()
+            previous = state["messages"][-1].get("reply", {}) if state["messages"] else {}
+            previous_target = previous.get("returned_ids", [])
+            focus = focus_id
+            if focus is None and previous.get("tool") == "explain_chain" and len(previous_target) == 1:
+                focus = previous_target[0]
+            state["messages"].append({"question": question})
+            state["pending"] = qwen_executor().submit(
+                ask, question, model, run_scenario(model, run), run=run, audit_path=AUDIT,
+                structure_id=focus, municipality_id=municipality_id, province_id=province_id,
+                parameters=parameters, budget_eur=budget["budget_eur"],
+                max_interventions=budget["max_interventions"],
+            )
+            st.rerun()
 
-    show_answer()
-
-
-def show_cabin_connections(model, run) -> None:
-    connections = unavailable_connections(model, run)
-    if not connections:
-        return
-    with st.expander("Edifici collegati per cabina"):
-        st.dataframe([{
-            "Cabina ipotizzata indisponibile": asset_label(model, cabin_id),
-            "Edifici": len(buildings),
-            "Collegamenti stimati": ", ".join(asset_label(model, key) for key in buildings) or "Nessun edificio candidato",
-        } for cabin_id, buildings in connections.items()], hide_index=True)
+    render_chat()
 
 
 def structure_table(model, rows: list[dict]) -> pd.DataFrame:
@@ -326,111 +374,23 @@ def structure_table(model, rows: list[dict]) -> pd.DataFrame:
     } for row in rows])
 
 
-def show_lists(model, run) -> None:
-    st.subheader("Strutture coinvolte")
-    chosen = st.pills("Filtri indipendenti", list(FLAGS), format_func=FLAGS.get, selection_mode="multi", key=f"flags:{run.scenario_id}")
-    rows = [row for row in run.rows if all(row["flags"][key] for key in chosen or [])]
-    if rows:
-        st.dataframe(structure_table(model, rows), hide_index=True)
-    else:
-        st.caption("Nessuna struttura con priorità nota per i filtri scelti.")
-    with st.expander(f"Priorità sconosciuta · dati da verificare ({len(run.to_verify)})"):
-        st.caption("Mai priorità 0: una cabina candidata o la struttura stessa è fuori dalla copertura EMS, oppure mancano le candidate.")
-        if run.to_verify:
-            st.dataframe(structure_table(model, list(run.to_verify)[:500]), hide_index=True)
-    with st.expander("Top-K delle strutture"):
-        k = st.number_input("K", 1, 200, 10, key=f"top-k:{run.scenario_id}")
-        ranking = top_k_structures([*run.rows, *run.to_verify], int(k))
-        st.dataframe([{"#": item["rank"], "Struttura": asset_label(model, item["structure_id"]), "Priorità": item["priority"],
-                       "Gruppo ex aequo": item["tie_group"]} for item in ranking["items"]], hide_index=True)
-        if ranking["tie_cut"]:
-            st.warning(f"K taglia un gruppo di ex aequo: restano fuori {', '.join(ranking['tied_outside_k'][:8])}.")
-        st.caption(f"{ranking['ranked_total']} strutture con priorità nota; {len(ranking['to_verify'])} da verificare, escluse dal top-K.")
-
-
-def show_structure_card(model, run, budget, focus_id) -> None:
-    rows = {row["structure_id"]: row for row in [*run.rows, *run.to_verify]}
-    if not rows:
-        return
-    st.subheader("Scheda della struttura")
-    ids = list(rows)
-    target = st.selectbox("Struttura", ids, index=ids.index(focus_id) if focus_id in ids else 0, format_func=lambda key: asset_label(model, key), key=f"structure:{run.scenario_id}:{focus_id}")
-    row = rows[target]
-    scenario = run_scenario(model, run)
-    observed, link, outage = st.columns(3)
-    with observed:
-        st.markdown("**Allagamento osservato**")
-        direct = row["direct_exposure"]
-        st.write(EXPOSURE.get(direct["state"], direct["state"]))
-        features = model.exposure_doc.get("features", {})
-        for feature_id in [*direct["flood_feature_ids"], *direct.get("trace_feature_ids", [])][:4]:
-            info = features.get(feature_id, {})
-            st.caption(f"EMS · {feature_id} · {info.get('class', '')} · {str(info.get('acquisition_at', ''))[:10]}")
-    with link:
-        st.markdown("**Collegamento elettrico stimato**")
-        if not row["candidates"]:
-            st.write("Nessuna candidata nei dati disponibili")
-        elif len(row["candidates"]) == 1:
-            st.caption("Candidata unica nei dati disponibili")
-        for edge in row["candidates"]:
-            method = "area convenzionale GSE" if str(edge.get("method", "")).startswith("gse") else "prossimità"
-            st.caption(f"{asset_label(model, edge['cabin_id'])} · {edge.get('substation_type')} · {method} · "
-                       f"{EXPOSURE.get(edge['direct_exposure']['state'])} · {UPSTREAM.get(edge['upstream_state'], edge['upstream_state'])}")
-        if row.get("cod_ac"):
-            st.caption(f"Area GSE {row['cod_ac']} · Fonte: GSE")
-    with outage:
-        st.markdown("**Fuori servizio simulato**")
-        involved = [edge for edge in row["candidates"] if edge["assumed_unavailable"]]
-        st.write(", ".join(asset_name(model, edge["cabin_id"]) for edge in involved) or "Nessuna cabina ipotizzata indisponibile")
-        isolated = [edge for edge in row["candidates"] if edge["upstream_state"] == "isolated"]
-        if isolated:
-            st.caption("Possibile dipendenza a monte: " + ", ".join(asset_name(model, edge["cabin_id"]) for edge in isolated))
-
-    st.markdown(f"**Priorità** · {points(row['priority'])} (intervallo {points(row['priority_lower'])} – {points(row['priority_upper'])})")
-    st.caption(f"{FORMULA}. Peso {row['criticality']:g} · E_dir {row['E_dir']} · E_ind {row['E_ind']} "
-               f"(min {row['E_ind_all']}, max {row['E_ind_any']}) · politica {row['policy']} · livello {row['max_depth']}")
-    if row["data_issues"]:
-        st.caption("Problemi dei dati · " + ", ".join(row["data_issues"]))
-    if row.get("aliases"):
-        st.caption("Alias OSM fusi · " + ", ".join(row["aliases"]))
-    with st.expander("Sensibilità"):
-        st.dataframe([{"Politica": POLICIES.get(item["policy"], item["policy"]), "Livello": item["max_depth"],
-                       "Tracce": "incluse" if item["include_flood_trace"] else "escluse", "Priorità": item["priority"],
-                       "Massimo": item["priority_upper"]} for item in model.sensitivity(target, scenario)], hide_index=True)
-    resources = model.energy.for_area(row.get("cod_ac")) if model.energy else []
-    with st.expander(f"CER dell’area · risorse da verificare ({len(resources)})"):
-        st.caption("Le CER non cambiano nessuna priorità.")
-        if resources:
-            st.dataframe([{"CER": item["name"], "Comune": item["municipality"], "Potenza (kW)": item["power_kw"]} for item in resources], hide_index=True)
-    if row["candidates"]:
-        cabin = st.selectbox("Simula fuori servizio di una cabina della scheda", [edge["cabin_id"] for edge in row["candidates"]],
-                             format_func=lambda key: asset_label(model, key), key=f"simulate:{run.scenario_id}:{target}")
-        if st.button("Simula fuori servizio", key=f"simulate-button:{run.scenario_id}:{target}"):
-            result = call_tool("simulate_outage", {"cabin_ids": [cabin], "limit": 50}, "gui", ToolContext(model, scenario, run, AUDIT))
-            st.write(result["summary"])
-            if result["rows"]:
-                st.dataframe(structure_table(model, result["rows"]), hide_index=True)
-
-
 def run_scenario(model, run):
     """Lo `Scenario` del run attivo, ricostruito con la politica e il livello scelti, per sensibilità e strumenti."""
+    if run.scenario is not None:
+        return run.scenario
     if run.inputs.get("replay_id"):
         return model.scenario(None, replay=(run.inputs["activation"], run.inputs["day"]),
                               include_flood_trace=run.inputs["include_flood_trace"])
     if run.mode == "historical":
         return model.scenario(run.snapshot_id, include_flood_trace=run.inputs.get("include_flood_trace", False))
-    if run.scenario is not None:
-        return run.scenario
     from .domino import Scenario
 
     return Scenario(None, run.unavailable, run.mode)
 
 
-def tools_tab(model, run) -> None:
+def tools_tab(model, run, parameters) -> None:
     st.subheader("Strumenti")
-    st.caption("Ogni tool del registro, con un modulo generato dal suo schema. Stesso risultato e stesso audit della via usata da Qwen.")
-    names = list(TOOLS)
-    name = st.selectbox("Tool", names, format_func=lambda key: TOOLS[key].label, key="tool-name")
+    name = st.selectbox("Tool", VISIBLE_TOOLS, format_func=lambda key: TOOLS[key].label, key="tool-name")
     tool = TOOLS[name]
     st.caption(tool.description)
     with st.form(f"tool-form:{name}"):
@@ -439,84 +399,74 @@ def tools_tab(model, run) -> None:
             label = spec.get("label", key)
             kind = spec["type"]
             if kind == "enum":
-                args[key] = st.selectbox(label, spec["options"], index=spec["options"].index(spec.get("default", spec["options"][0])))
+                options = spec["options"]
+                default = spec.get("default")
+                args[key] = st.selectbox(label, options, index=options.index(default) if default in options else None)
             elif kind == "int":
-                args[key] = int(st.number_input(label, spec.get("min", 0), spec.get("max", 10**10), spec.get("default") or spec.get("min", 0)))
+                number = st.number_input(label, spec.get("min", 0), spec.get("max", 10**10), value=spec.get("default"))
+                args[key] = int(number) if number is not None else None
             elif kind == "bool":
                 args[key] = st.checkbox(label, value=spec.get("default", False))
-            elif kind == "substation_list":
-                text = st.text_input(label, placeholder="way/363693691, way/372964137")
-                args[key] = [item.strip() for item in text.split(",") if item.strip()]
+            elif kind == "categories":
+                args[key] = st.multiselect(label, list(CRITICALITY), format_func=STRUCTURE_TYPES.get)
             elif kind == "municipality_id":
                 options = model.municipalities.set_index("municipality_id")["name"].to_dict()
-                args[key] = st.selectbox(label, [None, *sorted(options, key=options.get)], format_func=lambda c: options.get(c, "Tutti"))
+                args[key] = st.selectbox(label, sorted(options, key=options.get), index=None,
+                                         format_func=lambda code: f"{options[code]} · {code}")
+            elif kind == "province_id":
+                args[key] = st.selectbox(label, sorted(PROVINCES, key=PROVINCES.get), index=None,
+                                         format_func=lambda code: f"{PROVINCES[code]} · {code}")
             else:
-                args[key] = st.text_input(label).strip() or None
+                assets = {
+                    asset_id: " · ".join([asset_label(model, asset_id), *record.get("aliases", [])])
+                    for asset_id, record in model.records.items()
+                    if (kind == "structure_id" and record["category"] in CRITICALITY)
+                    or (kind == "substation_id" and record["category"] == "substation")
+                }
+                options = sorted(assets, key=lambda asset_id: assets[asset_id].casefold())
+                args[key] = st.selectbox(label, options, index=None, format_func=assets.get)
         submitted = st.form_submit_button("Esegui")
     if submitted:
+        scenario = run_scenario(model, run)
         try:
-            result = call_tool(name, args, "tools_panel", ToolContext(model, run_scenario(model, run), run, AUDIT))
+            result = call_tool(name, args, "tools_panel", ToolContext(model, scenario, run, AUDIT, parameters))
         except ValueError as error:
             st.error(str(error))
             return
-        st.success(result["summary"])
         st.caption(f"Latenza {result['latency_ms']} ms · audit registrato")
-        if result["rows"]:
-            st.dataframe(structure_table(model, result["rows"]), hide_index=True)
-            show_sources(build_evidence(model, run.as_dict(), result["rows"]), [], key=f"tool-sources:{name}")
-        for extra in ("ranking", "budget", "resources", "score", "model"):
-            if extra in result:
-                st.json(result[extra], expanded=False)
+        from .chat_answer import build_chat_facts
 
-
-def model_tab(model) -> None:
-    from .flood_model.scoring import asset_scores, model_report
-
-    st.subheader("Modello ML · suscettibilità all’allagamento")
-    report = model_report(DATA)
-    if report is None:
-        st.info("Report del modello non disponibile. Esegui `finale-nazionale-ai2b-contest flood-model`.")
-        return
-    gate = report["gate"]
-    summary = report["evaluation"]["summary"]
-    st.caption("Punteggio sperimentale di suscettibilità all’allagamento: non è una probabilità di allagamento né di blackout. "
-               "Non entra nella priorità e non modifica lo stato osservato.")
-    a, b, c = st.columns(3)
-    a.metric("ROC-AUC media (5 fold spaziali)", f"{summary['HGB_fm1']['mean_roc_auc']:.3f}")
-    b.metric(f"Baseline migliore · {gate['best_baseline']}", f"{summary[gate['best_baseline']]['mean_roc_auc']:.3f}")
-    c.metric("Punteggio ammesso dal gate", report["admitted_scorer"] or "nessuno")
-    st.dataframe([{"Modello": name, "ROC-AUC media": v["mean_roc_auc"], "Minimo fold": v["min_fold_roc_auc"],
-                   "PR-AUC media": v["mean_pr_auc"], "Brier": v["mean_brier"]} for name, v in summary.items()], hide_index=True)
-    with st.expander("Per fold: campioni, prevalenza, metriche e controlli contro la fuga di dati"):
-        st.dataframe([{"Fold": f["fold"], "Train": f["train_samples"], "Test": f["test_samples"], "Prevalenza test": f["test_prevalence"],
-                       **{name: v["roc_auc"] for name, v in f["scorers"].items()},
-                       "Blocchi condivisi": f["leakage_checks"]["shared_blocks"],
-                       "Distanza min train-test (m)": f["leakage_checks"]["min_train_test_distance_m"],
-                       "AUC etichette permutate": f["leakage_checks"].get("shuffled_label_auc")} for f in report["evaluation"]["folds"]], hide_index=True)
-    relative = gate["model_vs_best_baseline"]
-    st.write(f"Gate: margine medio sulla baseline migliore {relative['mean_margin']:+.3f}, fold con +0,03: "
-             f"{relative['folds_with_margin']}/5 → modello {'ammesso' if gate['model_passed'] else 'non ammesso'}.")
-    st.caption(gate["rule"])
-    scores = asset_scores(DATA)
-    if scores:
-        frame = pd.DataFrame([{"asset_id": key, **value} for key, value in scores["assets"].items()
-                              if not value["outside_training_area"] and model.records.get(key, {}).get("category") == "substation"])
-        if not frame.empty:
-            pts = model.assets.set_index("asset_id").geometry.representative_point()
-            frame["lat"] = [pts[key].y for key in frame["asset_id"]]
-            frame["lon"] = [pts[key].x for key in frame["asset_id"]]
-            frame["size"] = 20 + 200 * frame["model_score"]
-            st.map(frame, latitude="lat", longitude="lon", size="size")
-            st.caption("Cabine nell’area di addestramento; dimensione proporzionale al punteggio sperimentale del modello.")
-    if report["admitted_scorer"]:
-        if st.button("Genera scenario predittivo", key="predictive"):
-            run = predictive_run(model)
-            st.info(f"Scenario simulato: {len(run.unavailable)} cabine candidate sopra la soglia di {run.inputs['scorer']} "
-                    f"sono ipotizzate indisponibili. {len(run.rows)} strutture coinvolte.")
-            if run.rows:
-                st.dataframe(structure_table(model, list(run.rows)), hide_index=True)
-    else:
-        st.caption("Nessun punteggio ammesso: lo scenario predittivo non è disponibile.")
+        facts, evidence = build_chat_facts(model, scenario, result, result["tool_event_id"])
+        citations = []
+        if name == "explain_chain":
+            body, citations = grounded_text("\n".join("{{" + fact["fact_id"] + "}}" for fact in facts), facts)
+            st.markdown(body)
+        else:
+            st.write(result["summary"])
+            if result["rows"]:
+                table = structure_table(model, result["rows"])
+                if name == "top_k_structures":
+                    table = table.drop(columns="Problemi dei dati")
+                st.dataframe(table, hide_index=True)
+            if name == "top_k_substations":
+                ranking = result["ranking"]
+                if "plan" in ranking:
+                    interventions = [item for item in ranking["plan"]["interventions"] if item["selected"]]
+                    rows = [{"Cabina": asset_label(model, item["cabin_id"]), "Costo": euro(item["cost_eur"]),
+                             "Riduzione stimata (punti)": item["priority_reduction"]} for item in interventions]
+                else:
+                    rows = [{"Posizione": item["rank"], "Cabina": asset_label(model, item["cabin_id"]),
+                             "Impatto stimato (punti)": item["impact"], "Strutture coinvolte": item["structures"]}
+                            for item in ranking["items"]]
+                    if ranking["tie_cut"]:
+                        st.caption("Il limite taglia un gruppo di ex aequo.")
+                if rows:
+                    st.dataframe(rows, hide_index=True)
+        if evidence:
+            write_audit(AUDIT, "tool_result", scenario=result["scenario"], evidence=evidence, payload={
+                "tool": name, "tool_event_id": result["tool_event_id"], "summary": result["summary"], "citations": citations,
+            })
+        show_sources(evidence, citations, key=f"tool-sources:{name}")
 
 
 def scenario_tab(model, mode) -> None:
@@ -531,35 +481,33 @@ def scenario_tab(model, mode) -> None:
     label, state = ("In area allagata osservata", "flooded_area") if mode == "historical" else ("Nell’area alluvionale simulata", "simulated_intersection")
     figures[2].metric(label, sum(row["direct_exposure"]["state"] == state for row in run.rows))
     figures[3].metric("Dati da verificare", len(run.to_verify))
-    analysis_slot = st.container()
     st.divider()
     budget, parameters = budget_panel(model, run)
     budget_signature = json.dumps([budget["budget_eur"], budget["max_interventions"], parameters], sort_keys=True)
-    focus_key = f"map-focus:{run.scenario_id}"
-    focused = st.session_state.get(focus_key)
+    focus_key = f"map-focus:{mode}"
     with map_slot:
-        picture = regional_map(model, run, budget, scope_ids, focused)
-        map_key = f"map:{run.scenario_id}"
-        if mode == "what_if":
-            commune = next(iter(scope_ids))
-            map_key = f"{map_key}:{commune}"
-            selection = st_folium(
-                picture, height=450, use_container_width=True, key=map_key,
-                returned_objects=["last_clicked", "last_object_clicked_tooltip"],
-                feature_group_to_add=flood_center_marker(tuple(run.inputs["center_lon_lat"])),
-                on_change=lambda: select_flood_center(map_key, model),
-            )
+        focused = search_map_asset(model, focus_key)
+        selection = map_selection(model, run_scenario(model, run), focused) if focused else None
+        picture = regional_map(model, run, budget, scope_ids, selection)
+        map_key = f"map:{run.scenario_id}:{focused}"
+        what_if = mode == "what_if"
+        returned = ["last_object_clicked_tooltip"]
+        center = None
+        if what_if:
+            returned.append("last_clicked")
+            center = flood_center_marker(tuple(run.inputs["center_lon_lat"]))
+        st_folium(
+            picture, height=450, use_container_width=True, key=map_key, returned_objects=returned,
+            feature_group_to_add=center,
+            on_change=lambda: select_map_element(map_key, focus_key, model, what_if=what_if),
+        )
+        if what_if:
             st.caption("Segnaposto arancione · centro dell’alluvione simulata.")
-        else:
-            selection = st_folium(picture, height=450, use_container_width=True, key=map_key, returned_objects=["last_object_clicked_tooltip"])
-        tooltip = selection.get("last_object_clicked_tooltip") or ""
-        clicked = tooltip.rsplit(" · ", 1)[-1]
-        if clicked in model.records:
-            st.session_state[focus_key] = clicked
-            focused = clicked
         border = "Bordo azzurro · area allagata osservata." if mode == "historical" else "Bordo viola · intersezione con l’area simulata."
-        st.caption(f"Gli archi tratteggiati sono collegamenti elettrici stimati. Linea arancione · percorso AT verso monte. {border} Anello verde · intervento finanziato.")
-        show_cabin_connections(model, run)
+        st.caption(f"Linee tratteggiate · collegamenti elettrici stimati. {border} Anello verde · intervento finanziato.")
+        if selection:
+            st.caption("Anello giallo · elemento selezionato. Tratteggio turchese · collegamento candidato. Linea arancione · rete AT ricostruita da OSM.")
+            show_map_connections(model, selection)
 
     evidence = build_evidence(model, run.as_dict(), list(run.rows), budget)
     if submitted or st.session_state.get(f"logged-run:{mode}") != run.scenario_id:
@@ -569,23 +517,11 @@ def scenario_tab(model, mode) -> None:
     if st.session_state.get(budget_log_key) != budget_signature:
         write_audit(AUDIT, "budget", scenario=run.as_dict(), evidence=evidence, payload=budget)
         st.session_state[budget_log_key] = budget_signature
-    with analysis_slot:
-        show_analysis(model, run, budget, evidence, budget_signature)
-    show_lists(model, run)
-    show_structure_card(model, run, budget, focused)
-    st.session_state["active-run"] = (model.policy, model.max_depth, run)
-    with st.expander("Qualità dei dati regionali"):
-        report = model.report
-        ingest = report["municipalities"]
-        st.caption(f"Abbinamenti ISTAT–IdroGEO · {ingest['matched']}/{ingest['istat_records']}")
-        st.caption(f"Snapshot OSM · {report['openstreetmap']['snapshot_at']}")
-        if "deduplication" in report:
-            st.caption(f"Deduplicazione · {report['deduplication']['merged_records']} elementi fusi, "
-                       f"{len(report['deduplication']['possible_duplicates'])} possibili duplicati, "
-                       f"{len(report['deduplication']['category_conflicts'])} nomi in conflitto con la categoria")
-        if "gse_areas" in report:
-            st.caption(f"Aree convenzionali GSE · {report['gse_areas']['areas']} ({report['gse_areas']['scope']}) · Fonte: GSE")
-        st.download_button("Scarica report di ingestione", json.dumps(report, ensure_ascii=False, indent=2), "ingestion_report.json", "application/json")
+    st.divider()
+    province = st.session_state.get(f"province:{mode}")
+    municipality = run.inputs["municipality_id"] if mode == "what_if" else st.session_state.get(f"commune:{mode}:{province}")
+    show_chat(model, run, budget, parameters, focused, municipality, province)
+    st.session_state["active-run"] = (model.policy, model.max_depth, run, parameters)
 
 
 def main() -> None:
@@ -602,7 +538,7 @@ def main() -> None:
                 "uv run --locked finale-nazionale-ai2b-contest exposure\n"
                 "uv run --locked finale-nazionale-ai2b-contest graph")
         return
-    scenario_view, tools_view, model_view = st.tabs(["Scenario", "Strumenti", "Modello"])
+    scenario_view, tools_view = st.tabs(["Scenario", "Strumenti"])
     with scenario_view:
         selected_mode = st.segmented_control("Modalità", list(MODES), default="Storico", key="scenario-mode")
         scenario_tab(model, MODES[selected_mode or "Storico"])
@@ -611,8 +547,6 @@ def main() -> None:
         if active is None:
             st.info("Apri prima uno scenario.")
         else:
-            policy, depth, run = active
-            tools_tab(model.with_options(policy=policy, max_depth=depth), run)
-    with model_view:
-        model_tab(model)
+            policy, depth, run, parameters = active
+            tools_tab(model.with_options(policy=policy, max_depth=depth), run, parameters)
     st.caption("Fonti · ISTAT, ISPRA IdroGEO e consumo di suolo, GSE, © OpenStreetMap contributors, Copernicus EMS © 2023 European Union, Copernicus DEM GLO-30")

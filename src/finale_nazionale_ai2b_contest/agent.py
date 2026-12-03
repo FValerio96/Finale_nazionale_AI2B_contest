@@ -7,51 +7,62 @@ from threading import Lock
 from time import perf_counter
 from uuid import uuid4
 
+from .chat_query import ASSET_ID, local_route, tool_arguments
 from .domino import DominoModel, Scenario
 from .evidence import build_evidence
 from .local_llm import CONNECTIVES, DEFAULT_MODEL, MODEL_REVISION, generate_text, required_facts
 
-ASSET_ID = re.compile(r"\b(?:node|way|relation)/\d+\b", re.IGNORECASE)
-HEALTHCARE = {"hospital", "nursing_home"}
 AUDIT_LOCK = Lock()
 
 
 def ask(
     question: str, model: DominoModel, scenario: Scenario, *, municipality_id: str | None = None,
     province_id: str | None = None, structure_id: str | None = None, audit_path: Path | None = None,
-    generate: bool = True,
+    generate: bool = True, run=None, parameters: dict | None = None, budget_eur: int = 1_500_000,
+    max_interventions: int | None = None,
 ) -> dict:
+    from .chat_answer import build_chat_facts
+    from .tools import ToolContext, call_tool, describe_scenario
+
+    query_id = str(uuid4())
     tool = local_route(question)
     ids = list(dict.fromkeys(match.casefold() for match in ASSET_ID.findall(question)))
-    query = {"municipality_id": municipality_id, "province_id": province_id, "structure_id": structure_id, "asset_ids": ids}
-    try:
-        rows, summary = run_tool(tool, model, scenario, query, question, audit_path=audit_path)
-    except ValueError as error:
-        rows, summary = [], str(error)
-    run = {
-        "run_id": str(uuid4()),
-        "mode": "what_if" if tool == "simulate_outage" else scenario.mode,
-        "snapshot_id": scenario.snapshot_id,
-        "unavailable": ids if tool == "simulate_outage" and ids else sorted(scenario.unavailable),
-        "parameters": query,
-    }
-    if scenario.replay is not None and tool != "simulate_outage":
-        activation, day = scenario.replay
-        run["parameters"] = {**query, "replay_id": f"replay:{activation}:{day}", "activation": activation, "day": day,
-                             "include_flood_trace": scenario.include_flood_trace}
-    if tool is not None and rows:
-        result = analyze(model, run, rows, None, question=question, generate=generate)
+    if tool == "explain_chain" and ids and all(
+        model.records.get(model.resolve(key), {}).get("category") == "substation" for key in ids
+    ):
+        tool = "structures_at_risk"
+    query = {"municipality_id": municipality_id, "province_id": province_id,
+             "structure_id": structure_id, "asset_ids": ids}
+    context = ToolContext(model, scenario, run, audit_path, parameters or {}, query_id)
+    active = describe_scenario(context)
+    if tool is None:
+        reply = _clarification("Puoi chiedere delle priorità, delle dipendenze nel grafo, di una simulazione, "
+                               "degli interventi, delle CER o del modello di suscettibilità.")
     else:
-        result = {"answer": summary, "evidence": [], "status": "no_records", "generative": False}
-    result.update(
-        query_id=run["run_id"], tool=tool, summary=summary, records=rows, snapshot_id=scenario.snapshot_id,
-        scenario_mode=run["mode"],
-    )
+        try:
+            spending = {"budget_eur": budget_eur, "max_interventions": max_interventions}
+            args = tool_arguments(tool, question, context, {**query, **spending})
+            outcome = call_tool(tool, args, "qwen", context)
+        except ValueError as error:
+            reply = _clarification(str(error))
+        else:
+            active = outcome["scenario"]
+            facts, evidence = build_chat_facts(model, scenario, outcome, query_id)
+            reply = _compose(question, facts, evidence, generate)
+            reply.update(records=outcome["rows"], arguments=outcome["arguments"],
+                         tool_event_id=outcome.get("tool_event_id"), returned_ids=outcome["ids"])
+
+    reply.update(query_id=query_id, tool=tool, snapshot_id=active["snapshot_id"], scenario_mode=active["mode"])
     if audit_path is not None:
-        payload = {key: value for key, value in result.items() if key != "evidence"}
+        payload = {key: value for key, value in reply.items() if key != "evidence"}
         payload["question_sha256"] = sha256(question.encode()).hexdigest()
-        write_audit(audit_path, "answer", scenario=run, evidence=result["evidence"], payload=payload)
-    return result
+        write_audit(audit_path, "answer", scenario=active, evidence=reply["evidence"], payload=payload)
+    return reply
+
+
+def _clarification(message: str) -> dict:
+    return {"answer": message, "summary": message, "evidence": [], "citations": [], "records": [],
+            "status": "needs_clarification", "generative": False}
 
 
 def analyze(
@@ -59,21 +70,33 @@ def analyze(
     question: str = "", audit_path: Path | None = None, generate: bool = True,
     evidence: list[dict] | None = None,
 ) -> dict:
-    start = perf_counter()
     if evidence is None:
         evidence = build_evidence(model, scenario, rows, budget)
     facts = retrieve_facts(scenario, rows, budget, evidence, question)
+    result = _compose(question or "Spiega lo scenario, le priorità e il budget disponibile.", facts, evidence, generate)
+    if audit_path is not None:
+        payload = {key: value for key, value in result.items() if key != "evidence"}
+        payload["question_sha256"] = sha256(question.encode()).hexdigest()
+        write_audit(audit_path, "answer", scenario=scenario, evidence=evidence, payload=payload)
+    return result
+
+
+def _compose(question: str, facts: list[dict], evidence: list[dict], generate: bool) -> dict:
+    start = perf_counter()
     generated = {
-        "model": DEFAULT_MODEL, "model_revision": MODEL_REVISION,
+        "model": DEFAULT_MODEL, "model_revision": MODEL_REVISION, "device": None, "dtype": None,
         "input_tokens": 0, "output_tokens": 0, "generation_ms": 0, "load_ms": 0,
     }
     status = "not_requested"
-    fallback = "\n".join("{{" + fact["fact_id"] + "}}" for fact in facts[:5])
-    answer, citations = grounded_text(fallback, facts)
+    required = required_facts(facts)
+    chosen = sorted(facts, key=lambda fact: fact["fact_id"] not in required)[:5]
+    fallback = "\n".join("{{" + fact["fact_id"] + "}}" for fact in chosen)
+    answer, citations = grounded_text(fallback, facts, required)
     if generate:
         try:
-            generated = generate_text(question or "Spiega lo scenario, le priorità e il budget disponibile.", facts)
-            answer, citations = grounded_text(generated.pop("text"), facts, required_facts(facts))
+            response = generate_text(question, facts)
+            answer, citations = grounded_text(response.pop("text"), facts, required)
+            generated.update(response)
             status = "generated"
         except (FileNotFoundError, ImportError) as error:
             status = "model_unavailable"
@@ -81,16 +104,11 @@ def analyze(
         except (RuntimeError, ValueError, OSError) as error:
             status = "generation_rejected"
             generated["error"] = str(error)
-    result = {
-        "answer": answer, "summary": facts[0]["text"], "evidence": evidence, "citations": citations, "facts": facts,
-        "generative": status == "generated", "status": status, **generated,
+    return {
+        "answer": answer, "summary": facts[0]["text"].splitlines()[0], "evidence": evidence,
+        "citations": citations, "facts": facts, "generative": status == "generated", "status": status, **generated,
         "latency_ms": round(1000 * (perf_counter() - start), 2),
     }
-    if audit_path is not None:
-        payload = {key: value for key, value in result.items() if key != "evidence"}
-        payload["question_sha256"] = sha256(question.encode()).hexdigest()
-        write_audit(audit_path, "answer", scenario=scenario, evidence=evidence, payload=payload)
-    return result
 
 
 def retrieve_facts(scenario: dict, rows: list[dict], budget: dict | None, evidence: list[dict], question: str) -> list[dict]:
@@ -235,7 +253,8 @@ def grounded_text(text: str, facts: list[dict], required: set[str] | frozenset[s
         sentence = fact["text"]
         if prefix:
             sentence = prefix + sentence[:1].lower() + sentence[1:]
-        paragraphs.append(f"{sentence} [{citation}]")
+        first, separator, body = sentence.partition("\n")
+        paragraphs.append(f"{first} [{citation}]{separator}{body}")
         citations.append({"number": citation, "fact_id": fact_id, "evidence_ids": fact["evidence_ids"]})
     if not paragraphs:
         raise ValueError("La risposta non contiene fatti verificati.")
@@ -244,7 +263,7 @@ def grounded_text(text: str, facts: list[dict], required: set[str] | frozenset[s
     return "\n\n".join(paragraphs), citations
 
 
-def write_audit(path: Path, event: str, *, scenario: dict, evidence: list[dict], payload: dict) -> None:
+def write_audit(path: Path, event: str, *, scenario: dict, evidence: list[dict], payload: dict) -> str:
     entry = {
         "event": event, "event_id": str(uuid4()), "timestamp": datetime.now(timezone.utc).isoformat(),
         "scenario": scenario, "evidence": evidence, "result": payload,
@@ -253,63 +272,19 @@ def write_audit(path: Path, event: str, *, scenario: dict, evidence: list[dict],
     path.parent.mkdir(parents=True, exist_ok=True)
     with AUDIT_LOCK, path.open("a", encoding="utf-8") as audit:
         audit.write(line)
+    return entry["event_id"]
 
 
 def run_tool(tool: str | None, model: DominoModel, scenario: Scenario, query: dict, question: str, *,
              audit_path: Path | None = None, run=None) -> tuple[list[dict], str]:
-    """Instradamento di Qwen: gli argomenti vengono dalla domanda, l'esecuzione dal registro unico (`tools.py`)."""
     from .tools import ToolContext, call_tool
 
+    if tool is None:
+        return [], "Consulta gli strumenti disponibili per lo scenario."
     context = ToolContext(model, scenario, run, audit_path)
-    ids = query["asset_ids"]
-    if tool == "structures_at_risk":
-        area = resolve_municipality(question, model, query["municipality_id"])
-        query["municipality_id"] = area
-        healthcare = bool(re.search(r"\b(?:sanitari[eo]|ospedal\w*|rsa)\b", question, re.IGNORECASE))
-        result = call_tool("structures_at_risk", {
-            "municipality_id": area, "province_id": query["province_id"] if area is None else None,
-            "healthcare_only": healthcare, "limit": 10,
-        }, "qwen", context)
-        return result["rows"], result["summary"]
-    if tool == "explain_chain":
-        target = ids[0] if ids else query["structure_id"]
-        if not target:
-            return [], "Seleziona una struttura dal pannello oppure indica il suo ID OSM."
-        query["structure_id"] = target
-        result = call_tool("explain_chain", {"structure_id": target}, "qwen", context)
-        return result["rows"], result["summary"]
-    if tool == "simulate_outage":
-        cabins = ids or sorted(scenario.unavailable)
-        if not cabins:
-            return [], "Seleziona almeno una cabina oppure indica gli ID OSM delle cabine da simulare."
-        result = call_tool("simulate_outage", {"cabin_ids": cabins, "limit": 10}, "qwen", context)
-        return result["rows"], result["summary"]
-    return [], "Puoi chiedere le priorità nello scenario, la catena di una struttura o la simulazione di una cabina."
-
-
-def resolve_municipality(question: str, model: DominoModel, fallback: str | None) -> str | None:
-    text = question.casefold()
-    matches = [
-        (len(row.name), row.municipality_id)
-        for row in model.municipalities[["name", "municipality_id"]].itertuples(index=False)
-        if re.search(rf"(?<!\w){re.escape(row.name.casefold())}(?!\w)", text)
-        or re.search(rf"(?<!\d){re.escape(row.municipality_id)}(?!\d)", text)
-    ]
-    if matches:
-        return max(matches)[1]
-    if re.search(r"\bcomune\s+di\s+\w+", text):
-        raise ValueError("Il comune richiesto è fuori dal perimetro regionale o non è riconosciuto.")
-    return fallback
-
-
-def local_route(question: str) -> str | None:
-    text = question.casefold()
-    if re.search(r"simul|what.if|indisponibil|spegni", text):
-        return "simulate_outage"
-    if re.search(r"spiega|catena|dipendenz|perché", text):
-        return "explain_chain"
-    if re.search(r"struttur|rischio|priorit|elenca|esposizion", text):
-        return "structures_at_risk"
-    return None
-
-
+    try:
+        args = tool_arguments(tool, question, context, query)
+    except ValueError as error:
+        return [], str(error)
+    result = call_tool(tool, args, "qwen", context)
+    return result["rows"], result["summary"]

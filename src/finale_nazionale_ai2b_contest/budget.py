@@ -81,6 +81,11 @@ def optimize_budget(
             "effectiveness": float(action.effectiveness),
             "priority_reduction": fsum(reductions.values()),
             "beneficiary_structure_ids": list(reductions),
+            "beneficiary_terms": [{
+                "structure_id": structure_id, "criticality": unique_rows[structure_id]["criticality"],
+                "edge_weight": contributions[structure_id][cabin_id] / (100 * unique_rows[structure_id]["criticality"]),
+                "reduction_points": reduction,
+            } for structure_id, reduction in reductions.items()],
         })
 
     selected = _choose_interventions(interventions, budget_eur, max_interventions)
