@@ -1,0 +1,8 @@
+- Come sono calcolati i pesi di criticità delle infrastutture?
+- Il calcolo dello score al punto 8.2 non è un po naive? Meglio forse fare attenzione dei neighbors su embedidngs appresi? Poi, non ho capito l'obiettivo di questo score
+- Il calcolo degli score è un po troppo banale e penso che richiede un ulteriore pianificazione, magari integrando qualche piccola NN per il suo calcolo
+- Come sono calcolati i pesi degli archi nel grafo?
+- Per lo score di rischio indiretto, un idea potrebbe essere una media pesata degli score diretti dei nodi da cui quello considerato dipende. Con pesi volendo calcolati con attenzione
+- L'indisponibilità non deve essere solo legata alle cabine, ma anche alle altre infrastrutture critiche e nodi (se un ospedale è affetto da meteo critic, anche esso va segnalato)(non segnalare solo scenari in cui cabine elettriche, da cui infrastrutture critiche dipendono, vengono predette come indisponibili)
+- Siamo sicuri dopve fare solo un sistema di chat? Io proporrei una serie di tool preimpostati (utilizzabili dall'utente mediante interfaccia) come la predizione dello score di richio di un infrastuttura (tool specifici sono fattibili in quanto nel capitolo 10 sono indicate le principali funzionalità del sistema che si possono sfruttare per creare queste operazioni predefinite)
+- A quanto ho capito, attualmente la proposa si basa solo su un modello LLM, senza l'utilizzo di tecniche differenti che potrebbero essere specifiche per i singoli task (va bene che diamo tutto all'LLM per avere una riisposta spiegabile e che usa tool deterministic, ma la computazione interna resta non validabile e forse un architettura modulare sarebbe meglio)(magari quei tool deterministici implementarli con altri modelli)
