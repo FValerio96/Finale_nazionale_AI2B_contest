@@ -8,8 +8,9 @@ import geopandas as gpd
 import streamlit as st
 from branca.element import Element
 from shapely.geometry import shape
+from shapely.ops import nearest_points, unary_union
 
-from .domino import DominoModel, Scenario
+from .domino import CRITICALITY, DominoModel, Scenario
 from .scenarios import ScenarioRun
 
 TYPES = {"substation": "Cabina", "hospital": "Ospedale", "nursing_home": "RSA", "school": "Scuola"}
@@ -63,14 +64,18 @@ class MapSelection:
     asset_id: str
     candidate_links: tuple[dict, ...]
     grid_links: tuple[tuple[str, str, dict], ...]
+    priority: float | None = None
 
 
 def map_selection(model: DominoModel, scenario: Scenario, asset_id: str) -> MapSelection:
+    priority = None
     if model.records[asset_id]["category"] == "substation":
         candidates = [data for _, _, data in model.graph.out_edges(asset_id, data=True)]
         grid_edges = [(asset_id, cabin) for cabin in model.hv_graph[asset_id]] if asset_id in model.hv_graph else []
     else:
-        candidates = model.explain_chain(asset_id, scenario)["candidates"]
+        chain = model.explain_chain(asset_id, scenario)
+        candidates = chain["candidates"]
+        priority = chain["priority"]
         grid_edges = set()
         for edge in candidates:
             path = edge.get("upstream_path") or []
@@ -79,6 +84,7 @@ def map_selection(model: DominoModel, scenario: Scenario, asset_id: str) -> MapS
         asset_id,
         tuple(sorted(candidates, key=lambda edge: (edge["cabin_id"], edge["structure_id"]))),
         tuple((a, b, model.hv_graph[a][b]) for a, b in sorted(grid_edges)),
+        priority=priority,
     )
 
 
@@ -173,6 +179,26 @@ def map_marker(layer, coords, identifier: str, label: str, category: str, color:
         coords, tooltip=tooltip, title=tooltip, z_index_offset=1000 if focused else 0, bubbling_mouse_events=False,
         icon=folium.DivIcon(icon_size=(24, 24), icon_anchor=(12, 12), html=node, class_name="domino-icon leaflet-div-icon"),
     ).add_to(layer)
+
+
+STAGING_SAFETY_M = 400
+
+
+def staging_point(points, records: dict, involved: set[str], danger: list) -> tuple[float, float] | None:
+    """Safe staging spot: priority-weighted centre of involved assets, pushed just outside the flooded area."""
+    ids = [i for i in involved if i in points.index]
+    if not ids or not danger:
+        return None
+    metric = gpd.GeoSeries([points[i] for i in ids], crs="EPSG:4326").to_crs("EPSG:32632")
+    weights = [float(CRITICALITY.get(records[i]["category"], 1.0)) for i in ids]
+    total = sum(weights)
+    centre = gpd.points_from_xy([sum(w * p.x for w, p in zip(weights, metric)) / total],
+                                [sum(w * p.y for w, p in zip(weights, metric)) / total], crs="EPSG:32632")[0]
+    zone = gpd.GeoSeries([unary_union(danger)], crs="EPSG:4326").to_crs("EPSG:32632").iloc[0].buffer(STAGING_SAFETY_M)
+    if zone.covers(centre):
+        centre = nearest_points(zone.exterior if zone.geom_type == "Polygon" else zone.boundary, centre)[0]
+    lonlat = gpd.GeoSeries([centre], crs="EPSG:32632").to_crs("EPSG:4326").iloc[0]
+    return lonlat.y, lonlat.x
 
 
 def regional_map(model: DominoModel, run: ScenarioRun, budget: dict, scope_ids: set[str], selection: MapSelection | None,
@@ -292,6 +318,19 @@ def regional_map(model: DominoModel, run: ScenarioRun, budget: dict, scope_ids: 
             html=rescue_icon,
         ),
     ).add_to(rescue)
+
+    danger = [shape(footprint)] if footprint else [shape(f["geometry"]) for f in (layers.get("floods") or {}).get("features", [])]
+    suggested = staging_point(points, model.records, direct | simulated | affected, danger)
+    if suggested:
+        folium.Marker(
+            suggested,
+            tooltip=f"Posizione suggerita mezzi VVF · fuori dall’area allagata (+{STAGING_SAFETY_M} m), vicina agli asset prioritari · da verificare",
+            icon=folium.DivIcon(
+                icon_size=(32, 32), icon_anchor=(16, 16), class_name="domino-icon leaflet-div-icon",
+                html='<span class="domino-icon__node domino-icon__node--rescue" style="outline:3px dashed #a33f31;outline-offset:2px">'
+                     '<i class="fa fa-truck" aria-hidden="true"></i></span><span class="domino-icon__label">Posizione suggerita</span>',
+            ),
+        ).add_to(rescue)
 
     choosing_new_commune = run.mode == "what_if" and scope_ids != {run.inputs.get("municipality_id")}
     if neighborhood:

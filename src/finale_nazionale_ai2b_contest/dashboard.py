@@ -28,6 +28,8 @@ AUDIT = PROCESSED / "audit.jsonl"
 MODES = {"Storico": "historical", "What-if": "what_if"}
 CONSELICE_DEMO = "conselice-20"
 CONSELICE_WHAT_IF = "conselice-what-if"
+CONSELICE_BUDGET = "conselice-budget"
+CONSELICE_WHAT_IF_DEMOS = {CONSELICE_WHAT_IF, CONSELICE_BUDGET}
 CONSELICE_HOSPITAL = "way/101521116"
 CONSELICE_CABIN = "way/363693691"
 PROVINCES = dict(zip(["033", "034", "035", "036", "037", "038", "039", "040", "099"], [
@@ -131,6 +133,12 @@ def search_map_asset(model: DominoModel, focus_key: str, rescue_key: str) -> str
 
 def show_map_connections(model: DominoModel, selection: MapSelection) -> None:
     cabin = model.records[selection.asset_id]["category"] == "substation"
+    if not cabin:
+        st.metric(
+            "Punti di priorità",
+            "Da verificare" if selection.priority is None else points(selection.priority),
+            help="Punteggio da 0 a 100 nello scenario attivo, basato su esposizione diretta, esposizione indiretta e criticità della struttura.",
+        )
     with st.expander(f"Collegamenti · {asset_label(model, selection.asset_id)}", expanded=True):
         if selection.candidate_links:
             column, key = ("Struttura", "structure_id") if cabin else ("Cabina candidata", "cabin_id")
@@ -217,7 +225,7 @@ def scenario_controls(model: DominoModel, mode: str):
     geometry = area.loc[area["municipality_id"].eq(commune)].geometry.iloc[0]
     center = flood_center(commune, geometry)
     st.subheader("Alluvione ipotetica")
-    default_radius = 1.5 if st.query_params.get("demo") == CONSELICE_WHAT_IF else 2.5
+    default_radius = 1.5 if st.query_params.get("demo") in CONSELICE_WHAT_IF_DEMOS else 2.5
     radius = st.slider("Raggio dell’area alluvionale", 0.25, 20.0, default_radius, step=0.25, format="%.2f km")
     st.write("Clicca sulla mappa per spostare il centro e aggiornare subito l’area simulata.")
     if warning := st.session_state.get("flood-center-warning"):
@@ -245,11 +253,13 @@ def points(value) -> str:
     return f"{value:,.2f}".replace(",", " ").replace(".", ",")
 
 
-def budget_panel(model, run):
+def budget_panel(model, run, *, demo: bool = False):
     st.subheader("Budget di prevenzione")
+    if demo:
+        st.caption("Prova a passare da 1 a 2 milioni di euro. Confronta gli interventi finanziati e l’indice indiretto residuo.")
     overrides = st.session_state.setdefault(f"costs:{run.mode}", {})
     parameters = {key: overrides[key] for key in run.unavailable if key in overrides}
-    default_budget = 1_500_000
+    default_budget = 1_000_000 if demo else 1_500_000
     budget_key = f"budget:{run.mode}"
     maximum = max(10_000_000, st.session_state.get(budget_key, 0), sum(parameters.get(key, InterventionParameters()).cost_eur for key in run.unavailable))
     left, right = st.columns([3, 1])
@@ -494,7 +504,11 @@ def tools_tab(model, run, parameters) -> None:
 
 
 def scenario_tab(model, mode) -> None:
+    demo = st.query_params.get("demo")
+    what_if = mode == "what_if"
+    budget_demo = demo == CONSELICE_BUDGET and what_if
     controls_slot = st.container()
+    budget_slot = st.container() if budget_demo else None
     workspace = st.container()
     with st.container():
         model = model_options(model)
@@ -506,10 +520,10 @@ def scenario_tab(model, mode) -> None:
     workspace.subheader("Mappa dello scenario")
     focus_key = f"map-focus:{mode}"
     rescue_key = f"rescue-selection:{run.scenario_id}"
-    demo = st.query_params.get("demo")
-    what_if = mode == "what_if"
     frame_rescue = demo == CONSELICE_WHAT_IF and what_if and scope_ids == {"039008"}
-    is_demo_view = (demo == CONSELICE_DEMO and not what_if) or frame_rescue
+    is_demo_view = (demo == CONSELICE_DEMO and not what_if) or (
+        demo in CONSELICE_WHAT_IF_DEMOS and what_if and scope_ids == {"039008"}
+    )
     if is_demo_view and focus_key not in st.session_state and CONSELICE_HOSPITAL in model.records:
         st.session_state[focus_key] = CONSELICE_HOSPITAL
     with workspace:
@@ -522,7 +536,10 @@ def scenario_tab(model, mode) -> None:
     figures[2].metric(label, sum(row["direct_exposure"]["state"] == state for row in run.rows))
     figures[3].metric("Dati da verificare", len(run.to_verify))
     st.divider()
-    budget, parameters = budget_panel(model, run)
+    if budget_slot is None:
+        budget_slot = st.container()
+    with budget_slot:
+        budget, parameters = budget_panel(model, run, demo=budget_demo)
     budget_signature = json.dumps([budget["budget_eur"], budget["max_interventions"], parameters], sort_keys=True)
 
     selection = map_selection(model, run_scenario(model, run), focused) if focused else None
@@ -611,7 +628,7 @@ def main() -> None:
                 "include-trace": False,
             })
         st.session_state["conselice-demo-initialized"] = True
-    if demo == CONSELICE_WHAT_IF and not st.session_state.get("conselice-what-if-initialized"):
+    if demo in CONSELICE_WHAT_IF_DEMOS and not st.session_state.get("conselice-what-if-initialized"):
         cabin = model.assets.loc[model.assets["asset_id"].eq(CONSELICE_CABIN), "geometry"]
         if not cabin.empty:
             point = cabin.iloc[0].representative_point()
@@ -622,7 +639,7 @@ def main() -> None:
         st.session_state["conselice-what-if-initialized"] = True
     scenario_view, tools_view = st.tabs(["Scenario", "Strumenti"])
     with scenario_view:
-        initial_mode = "What-if" if demo == CONSELICE_WHAT_IF else "Storico"
+        initial_mode = "What-if" if demo in CONSELICE_WHAT_IF_DEMOS else "Storico"
         selected_mode = st.segmented_control("Modalità", list(MODES), default=initial_mode, key="scenario-mode")
         scenario_tab(model, MODES[selected_mode or "Storico"])
     with tools_view:

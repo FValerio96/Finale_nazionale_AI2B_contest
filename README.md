@@ -52,7 +52,7 @@ Il replay usa perimetri osservati Copernicus. Il What-if usa un perimetro geomet
 
 La mappa evidenzia i collegamenti stimati e, per l’elemento selezionato, mostra le cabine candidate o le strutture collegate e i percorsi a monte. **Cerca una struttura o una cabina** accetta nome, comune o ID OSM. Il camioncino di Lugo apre l’area di ammassamento censita con la fonte e lo stato dell’accessibilità.
 
-Per la demo puoi aprire il [replay di Conselice del 20 maggio](http://127.0.0.1:8501/?demo=conselice-20) o il [What-if di Conselice](http://127.0.0.1:8501/?demo=conselice-what-if), sostituendo la porta se hai avviato Streamlit su una porta diversa.
+Per la demo puoi aprire il [replay di Conselice del 20 maggio](http://127.0.0.1:8501/?demo=conselice-20), il [What-if di Conselice](http://127.0.0.1:8501/?demo=conselice-what-if) o la [demo del budget](http://127.0.0.1:8501/?demo=conselice-budget). Sostituisci la porta se hai avviato Streamlit su una porta diversa.
 
 **Strumenti** mostra strutture coinvolte, catena di dipendenza e classifiche top-K di strutture e cabine. I risultati riportano le fonti e ogni richiesta viene registrata in `audit.jsonl`.
 
