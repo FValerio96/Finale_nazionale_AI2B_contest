@@ -1,21 +1,32 @@
 [project]
 name = "finale-nazionale-ai2b-contest"
 version = "0.1.0"
-description = "Add your description here"
+description = "Scenari geospaziali di esposizione e dipendenza elettrica in Emilia-Romagna"
 readme = "README.md"
 authors = [
     { name = "Emanuele Fontana", email = "fontanaemanuele14@gmail.com" }
 ]
 requires-python = ">=3.12"
 dependencies = [
+    "folium>=1.0.0",
+    "geopandas>=1.2.1",
+    "huggingface-hub>=2.5.0",
     "matplotlib>=3.11.2",
+    "networkx>=3.7",
     "numpy>=2.5.5",
     "opencv-python>=5.1.0.95",
+    "osmium>=4.3.2",
     "pandas>=3.1.2",
+    "pyogrio>=0.13.0",
     "scikit-learn>=1.9.1",
+    "scipy>=1.18.1",
+    "shapely>=2.2.0",
+    "streamlit>=1.68.0",
+    "streamlit-folium>=0.28.1",
     "torch",
     "torchaudio",
     "torchvision",
+    "transformers>=5.25.1",
 ]
 
 [project.scripts]

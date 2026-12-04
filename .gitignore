@@ -1,0 +1,5 @@
+__pycache__/
+/.venv/
+/data/raw/emilia-romagna/
+/data/processed/emilia-romagna/
+/data/models/
